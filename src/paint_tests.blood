@@ -1,0 +1,77 @@
+namespace nib
+
+/// `line` with bold text in `*..*` and dimmed text in `~..~`.
+priv fn marked(mut p: Painter, line: str) -> str {
+    let spans: Vec<Span> = []
+    p.line(line, mut spans)
+    let out = ""
+    let at: u64 = 0
+    for s in spans {
+        let mark = if s.weight is .Bold { "*" } else { "~" }
+        out.push(line[at..s.start])
+        out.push("$mark${line[s.start..s.end]}$mark")
+        at = s.end
+    }
+    out.push(line[at..line.len()])
+    out
+}
+
+test "fish matches the mockup" {
+    let p = Painter.for_file("recon.fish", "")
+    assert marked(mut p, "#!/usr/bin/env fish") == "~#!/usr/bin/env fish~"
+    assert marked(mut p, "function recon --argument-names name ip") == "*function* recon ~--argument-names~ name ip"
+    assert marked(mut p, "    if test -z \"$$ip\"") == "    *if* test ~-z~ \"$$ip\""
+    assert marked(mut p, "        echo \"usage: recon <name> <ip>\"") == "        echo \"usage: recon <name> <ip>\""
+    assert marked(mut p, "        return 1") == "        *return* 1"
+    assert marked(mut p, "    end") == "    *end*"
+    assert marked(mut p, "    set -l dir ~/labs/$$name") == "    *set* ~-l~ dir ~/labs/$$name"
+    assert marked(mut p, "    nmap -p- --min-rate 1000 -oG $$dir/ports.txt $$ip") == "    nmap ~-p-~ ~--min-rate~ 1000 ~-oG~ $$dir/ports.txt $$ip"
+    assert marked(mut p, "    set -l open (string match -rga '(\\d+)/open' < $$dir/ports.txt)") == "    *set* ~-l~ open (string match ~-rga~ '(\\d+)/open' < $$dir/ports.txt)"
+    assert marked(mut p, "    if test (count $$open) -eq 0") == "    *if* test (count $$open) ~-eq~ 0"
+    assert marked(mut p, "    for port in $$open") == "    *for* port *in* $$open"
+    assert marked(mut p, "    echo \"# $$name\" > $$dir/notes.md") == "    echo \"# $$name\" > $$dir/notes.md"
+}
+
+test "a keyword or a dash inside a string stays plain" {
+    let p = Painter.for_file("a.sh", "")
+    assert marked(mut p, "echo \"if x -y\" a-b") == "echo \"if x -y\" a-b"
+}
+
+test "markdown headings and finished to-dos" {
+    let p = Painter.for_file("notes.md", "")
+    assert marked(mut p, "## To do") == "*## To do*"
+    assert marked(mut p, "- [x] Scan all ports") == "~- [x] Scan all ports~"
+    assert marked(mut p, "- [ ] Check robots.txt") == "- [ ] Check robots.txt"
+    assert marked(mut p, "#hashtag") == "#hashtag"
+    assert marked(mut p, "```sh") == "```sh"
+    assert marked(mut p, "# a comment") == "# a comment"
+    assert marked(mut p, "```") == "```"
+    assert marked(mut p, "# Title") == "*# Title*"
+}
+
+test "toml matches the mockup" {
+    let p = Painter.for_file("config.toml", "")
+    assert marked(mut p, "# ~/.config/nib/config.toml") == "~# ~/.config/nib/config.toml~"
+    assert marked(mut p, "theme = \"ink\"        # ink, paper or system") == "theme = \"ink\"        ~# ink, paper or system~"
+    assert marked(mut p, "mouse = true") == "mouse = true"
+    assert marked(mut p, "[keys]") == "*[keys]*"
+}
+
+test "a shebang picks the language when the name does not" {
+    assert Painter.for_file("deploy", "#!/usr/bin/env fish").syntax == .Shell
+    assert Painter.for_file("deploy", "#!/bin/bash -e").syntax == .Shell
+    assert Painter.for_file("deploy", "#!/usr/bin/python3").syntax == .Code
+    assert Painter.for_file("deploy", "hello").syntax == .Plain
+    assert Painter.for_file("notes.txt", "").syntax == .Plain
+    assert Painter.for_file(".bashrc", "").syntax == .Shell
+    assert Painter.for_file("main.py", "").syntax == .Code
+}
+
+test "comment marks fit the kind of file" {
+    assert comment_marks("recon.fish", "") == .Some(("# ", ""))
+    assert comment_marks("run", "#!/usr/bin/env node") == .Some(("// ", ""))
+    assert comment_marks("notes.md", "") == .Some(("<!-- ", " -->"))
+    assert comment_marks("init.lua", "") == .Some(("-- ", ""))
+    assert comment_marks("hyprland.conf", "") == .Some(("# ", ""))
+    assert comment_marks("data.json", "").is_none()
+}

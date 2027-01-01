@@ -1,0 +1,315 @@
+/// The row that asks for a line, a path, a name or a text to look for, with a list to pick from.
+namespace nib
+
+/// What a prompt is for.
+@derive(Copy, Eq, Show)
+pub enum Wants { Line, Open, New, SaveAs, Rename, Folder }
+
+pub struct Entry { pub name: str, pub folder: bool }
+
+/// Where a result of a folder search is: a line, and the bytes of the match.
+pub struct Place { pub path: str, pub line: u64, pub hit: Hit }
+
+@derive(std.Default)
+pub struct Prompt {
+    pub field: Field = Field {}
+    /// The folder `all` holds the entries of.
+    priv folder: Option<str> = .None
+    priv all: Vec<Entry> = []
+    /// The entries that go on with what is typed.
+    pub shown: Vec<Entry> = []
+    /// The entry picked with the arrow keys.
+    pub picked: Option<u64> = .None
+    /// The first entry in sight.
+    pub top: u64 = 0
+    /// For a folder search, where each of `shown` is.
+    pub places: Vec<Place> = []
+}
+
+/// How many entries are in sight at most.
+pub const LIST_ROWS: u64 = 8
+priv const FOUND_ROWS: u64 = 14
+
+/// How many rows the list has room for.
+pub fn App.list_room(app: App) -> u64 {
+    let room = less(app.places().height, 2)
+    if app.picking_first() { return room }
+    std.num.min<u64>(if app.wants == .Some(.Folder) { FOUND_ROWS } else { LIST_ROWS }, room)
+}
+
+/// The folder a prompt starts in: that of the right-clicked or the current file.
+priv fn App.near(app: App) -> str needs { std.sys.Fs } {
+    if !app.node.is_empty() && is_folder(app.node) { return app.node.clone() }
+    let path = app.subject()
+    if path.is_empty() { app.root.clone() } else { std.path.parent(std.path.normalize(path)) ?? "/" }
+}
+
+/// The file or folder a command is about: the right-clicked one, or else the current file.
+pub fn App.subject(app: App) -> str {
+    if app.node.is_empty() { app.buffers[app.current].path.clone() } else { app.node.clone() }
+}
+
+/// Opens a prompt, or closes it when it is the one that is open.
+pub fn App.toggle_prompt(mut app: App, wants: Wants) needs { std.sys.Fs } {
+    if app.wants == .Some(wants) { return app.close_prompt() }
+    let picked = first_line(app.buffers[app.current].selected())
+    if app.searching { app.close_search() }
+    app.close_prompt()
+    if app.asking.is_some() { return }
+    let text = match wants {
+        .Line => "",
+        .Open | .New => app.short_path(app.near(), true),
+        .SaveAs => if app.buffers[app.current].path.is_empty() {
+            app.short_path(app.root, true)
+        } else {
+            app.short_path(app.buffers[app.current].path, false)
+        },
+        .Rename => name_of(app.subject()),
+        .Folder => picked,
+    }
+    if wants is .Rename && text.is_empty() {
+        app.message = "Save it first"
+        return
+    }
+    if wants is .Folder && (text.is_empty() || text == app.last_found.field.text) {
+        // Back to the last results, to go on to the next one.
+        app.wants = .Some(wants)
+        app.prompt = app.last_found.clone()
+        app.prompt.field.fresh = !app.prompt.field.text.is_empty()
+        return
+    }
+    let at = text.len()
+    app.wants = .Some(wants)
+    app.prompt = Prompt { field: Field { text, at } }
+    app.update_list()
+}
+
+/// Asks for a name for the current text, and goes on with `then` once it is saved.
+pub fn App.ask_name(mut app: App, then: Then) needs { std.sys.Fs } {
+    app.toggle_prompt(.SaveAs)
+    app.after = then
+}
+
+pub fn App.close_prompt(mut app: App) {
+    if app.wants == .Some(.Folder) { app.last_found = std.mem.take(mut app.prompt) }
+    app.wants = .None
+    // The file without a name was not saved after all, so nib does not go on closing things.
+    if !(app.after is .Stay) { for b in mut app.buffers { b.abandoned = false } }
+    app.after = .Stay
+}
+
+pub fn App.prompt_select_all(mut app: App) {
+    app.prompt.field.fresh = !app.prompt.field.text.is_empty()
+}
+
+/// `path` with the home folder as `~`, and with a `/` after it when it is a `folder`.
+priv fn App.short_path(app: App, path: str, folder: bool) -> str {
+    let short = short_folder(path, app.home)
+    if folder && !short.ends_with("/") { short.push("/") }
+    short
+}
+
+/// What the user typed as a whole path: `~` is the home folder, and a path without a `/` in front
+/// starts where nib was started.
+pub fn App.full_path(app: App, text: str) -> str {
+    if text == "~" || text.starts_with("~/") { return "${app.home}${text[1..text.len()]}" }
+    if text.starts_with("/") { text.clone() } else { std.path.join(app.here, text) }
+}
+
+/// What is typed, up to and with the last `/`, and the rest.
+priv fn halves(text: str) -> (str, str) {
+    let name = name_of(text)
+    (text[0..text.len() - name.len()].clone(), name)
+}
+
+/// Whether the prompt is for a path.
+pub fn App.lists_files(app: App) -> bool {
+    app.wants == .Some(.Open) || app.wants == .Some(.New) || app.wants == .Some(.SaveAs)
+}
+
+/// Finds the entries that go on with what is typed. Folders come first, and hidden files only
+/// after a dot. Only Open lists files: the others need a folder and a new name.
+priv fn App.update_list(mut app: App) needs { std.sys.Fs } {
+    if !app.lists_files() { return }
+    let (folder, start) = halves(app.prompt.field.text)
+    let path = app.full_path(folder)
+    let files = app.wants == .Some(.Open)
+    if app.prompt.folder != .Some(path.clone()) {
+        app.prompt.all = entries_of(path)
+        app.prompt.folder = .Some(path)
+    }
+    let wanted = std.text.ascii_lower_str(start)
+    let shown: Vec<Entry> = []
+    for entry in app.prompt.all {
+        if !entry.folder && !files { continue }
+        if entry.name.starts_with(".") && !start.starts_with(".") { continue }
+        if std.text.ascii_lower_str(entry.name).starts_with(wanted) { shown.push(entry.clone()) }
+    }
+    app.prompt.shown = shown
+    app.prompt.picked = .None
+    app.prompt.top = 0
+}
+
+/// The folders and then the files in the folder at `path`, by name.
+pub fn entries_of(path: str) -> Vec<Entry> needs { std.sys.Fs } {
+    let folders: Vec<Entry> = []
+    let files: Vec<Entry> = []
+    for entry in (try std.sys.Fs.list(path)).ok() ?? [] {
+        let folder = match entry.kind {
+            .Dir => true,
+            .File => false,
+            .Symlink => is_folder(std.path.join(path, entry.name)),
+            .Other => continue,
+        }
+        if folder {
+            folders.push(Entry { name: entry.name.clone(), folder })
+        } else {
+            files.push(Entry { name: entry.name.clone(), folder })
+        }
+    }
+    for file in files { folders.push(file.clone()) }
+    folders
+}
+
+pub fn App.key_prompt(mut app: App, key: Key, typed: bool) needs { std.sys.Fs } {
+    match key {
+        .Enter => return app.submit_prompt(),
+        .Down => return app.pick(true),
+        .Up => return app.pick(false),
+        .Tab => return if app.lists_files() { app.complete() },
+        _ => {},
+    }
+    if !app.prompt.field.key(key, typed) { return }
+    if app.wants == .Some(.Folder) { app.forget_found() } else { app.update_list() }
+}
+
+/// Picks the next or the previous entry of the list, and scrolls to it.
+priv fn App.pick(mut app: App, down: bool) {
+    let room = std.num.max<u64>(app.list_room(), 1)
+    let count = app.prompt.shown.len()
+    if count == 0 { return }
+    let at = match app.prompt.picked {
+        .Some(i) => if down { (i + 1) % count } else { (i + count - 1) % count },
+        .None => if down { 0 } else { count - 1 },
+    }
+    app.prompt.picked = .Some(at)
+    if at < app.prompt.top { app.prompt.top = at }
+    if at >= app.prompt.top + room { app.prompt.top = at + 1 - room }
+}
+
+pub fn App.scroll_list(mut app: App, down: bool) {
+    let room = app.list_room()
+    let top = app.prompt.top
+    app.prompt.top = if down { std.num.min<u64>(top + 3, less(app.prompt.shown.len(), room)) } else { less(top, 3) }
+}
+
+/// Completes what is typed: with the picked entry, or as far as all entries agree.
+priv fn App.complete(mut app: App) needs { std.sys.Fs } {
+    if app.prompt.shown.is_empty() { return }
+    let (folder, start) = halves(app.prompt.field.text)
+    let entry = app.prompt.shown[app.prompt.picked ?? 0].clone()
+    let whole = app.prompt.picked.is_some() || app.prompt.shown.len() == 1
+    let name = entry.name.clone()
+    if !whole {
+        for other in app.prompt.shown {
+            let same: u64 = 0
+            while same < name.len() && same < other.name.len() && name.byte(same) == other.name.byte(same) { same += 1 }
+            name = name[0..name.floor_char_boundary(same)].clone()
+        }
+        // Names that only differ in case may share less than what is typed.
+        if name.len() <= start.len() { return }
+    }
+    app.type_path("$folder$name${if whole && entry.folder { "/" } else { "" }}")
+}
+
+priv fn App.type_path(mut app: App, text: str) needs { std.sys.Fs } {
+    app.prompt.field = Field { text: text.clone(), at: text.len() }
+    app.update_list()
+}
+
+/// Goes into the folder at `index` of the list, or opens the file.
+pub fn App.take_entry(mut app: App, index: u64) needs { std.sys.Fs } {
+    if index >= app.prompt.shown.len() { return }
+    if app.wants == .Some(.Folder) { return app.go_to_found(index) }
+    let (folder, _) = halves(app.prompt.field.text)
+    let entry = app.prompt.shown[index].clone()
+    app.type_path("$folder${entry.name}${if entry.folder { "/" } else { "" }}")
+    if !entry.folder { app.submit_prompt() }
+}
+
+/// Does what the prompt is for. It stays open when that does not work, so the text can be changed.
+pub fn App.submit_prompt(mut app: App) needs { std.sys.Fs } {
+    let .Some(wants) = app.wants else { return }
+    if app.prompt.picked is .Some(index) { return app.take_entry(index) }
+    let text = app.prompt.field.text.clone()
+    match wants {
+        .Line => return app.submit_line(text),
+        .Rename => return app.rename_to(text),
+        .Folder => return app.find_in_folder(),
+        _ => {},
+    }
+    let path = app.full_path(text)
+    if text.is_empty() || text.ends_with("/") {
+        app.message = "Type a name or pick one"
+        return
+    }
+    if is_folder(path) { return app.type_path("$text/") }
+    match wants {
+        .Open => {
+            let (file, spot) = split_spot(path)
+            // The start of a name is enough. New is there to make a file.
+            if spot.is_none() && !is_there(file) && !app.prompt.shown.is_empty() { return app.take_entry(0) }
+            let first = app.picking_first()
+            if app.open_path(file, spot) {
+                app.wants = .None
+                // The tree was there for the case that nothing was picked.
+                if first { app.tree = false }
+            }
+        },
+        .New => if is_there(path) {
+            app.message = "${name_of(path)} already exists"
+        } else if app.open_path(path, .None) {
+            app.wants = .None
+        },
+        .SaveAs => app.save_as(path),
+        .Line | .Rename | .Folder => {},
+    }
+}
+
+priv fn App.submit_line(mut app: App, text: str) {
+    let parts = text.trim().split(":")
+    let line = (try std.num.parse_u64(parts[0].trim())).ok()
+    let character: Option<u64> = if parts.len() == 2 { (try std.num.parse_u64(parts[1].trim())).ok() } else { .Some(1) }
+    if parts.len() > 2 || line.is_none() || character.is_none() {
+        app.message = "Type a line, such as 15 or 15:3"
+        return
+    }
+    app.wants = .None
+    app.go_to(line ?? 1, character ?? 1)
+}
+
+priv fn App.save_as(mut app: App, path: str) needs { std.sys.Fs } {
+    if app.tab_of(path) is .Some(tab) {
+        if tab == app.current { return app.run_save() }
+        app.message = "${name_of(path)} is open in another tab"
+        return
+    }
+    let exists = match open_file(path) {
+        .New => false,
+        .Refused { why } if why == NOT_A_FILE || why == NO_FOLDER => {
+            app.message = "${name_of(path)}: $why"
+            return
+        },
+        .Text { .. } | .Refused { .. } => true,
+    }
+    let then = app.after
+    app.after = .Stay
+    app.wants = .None
+    app.save_to = path.clone()
+    if exists {
+        app.asking = .Some(.SaveOver { then })
+        return
+    }
+    let saved = app.write_file(then)
+    if app.asking.is_none() { app.finish(saved, then) }
+}

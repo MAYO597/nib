@@ -1,0 +1,198 @@
+/// Code colouring with weight alone: keywords and headings are bold, comments, flags and
+/// finished to-dos are dimmed, everything else is plain.
+namespace nib
+
+@derive(Copy, Eq, Show)
+pub enum Weight { Plain, Bold, Dim }
+
+/// Bytes `start..end` of one line, drawn with `weight`. Plain text has no span.
+@derive(Copy, Eq, Show)
+pub struct Span { pub start: u64, pub end: u64, pub weight: Weight }
+
+@derive(Copy, Eq, Show)
+pub enum Syntax { Plain, Markdown, Shell, Config, Code }
+
+/// Colours a file one line at a time, top to bottom. Copy it to remember the state at a line.
+@derive(Copy)
+pub struct Painter {
+    pub syntax: Syntax
+    priv lexer: syntax.Lexer
+    priv fenced: bool = false
+}
+
+priv fn is_shell_word(word: str) -> bool {
+    match word {
+        "function" | "if" | "else" | "elif" | "then" | "fi" | "for" | "in" | "do" | "done"
+            | "while" | "until" | "case" | "esac" | "switch" | "begin" | "end" | "set" | "return"
+            | "break" | "continue" | "and" | "or" | "not" | "local" | "export" | "select" => true,
+        _ => false,
+    }
+}
+
+/// File names that say what they hold without an extension.
+priv fn language_of_name(name: str) -> str {
+    match name {
+        ".bashrc" | ".bash_profile" | ".bash_aliases" | ".profile" | ".zshrc" | ".zshenv"
+            | ".zprofile" | ".xinitrc" | ".xprofile" | "PKGBUILD" => "sh",
+        ".gitconfig" | ".editorconfig" | ".npmrc" | ".gitignore" => "toml",
+        _ => "",
+    }
+}
+
+priv fn language_of_extension(ext: str) -> str {
+    match ext {
+        "md" | "markdown" => "markdown",
+        "sh" | "bash" | "zsh" | "fish" | "ksh" => "sh",
+        "conf" | "ini" | "cfg" | "env" | "service" | "timer" | "desktop" | "rules" => "toml",
+        _ => ext.clone(),
+    }
+}
+
+/// The program a `#!` line names: `fish` for both `#!/usr/bin/env fish` and `#!/bin/fish`.
+priv fn shebang_program(first_line: str) -> str {
+    if !first_line.starts_with("#!") { return "" }
+    for word in first_line.split(" ") {
+        let program = after_last(word.trim(), '/')
+        if program.is_empty() || program == "#!" || program == "env" || program.starts_with("-") { continue }
+        return program
+    }
+    ""
+}
+
+/// What follows the last `mark` in `text`, or all of it.
+priv fn after_last(text: str, mark: u8) -> str {
+    let at = text.len()
+    while at > 0 && text.byte(at - 1) != mark { at -= 1 }
+    text[at..text.len()].clone()
+}
+
+/// What a file is written in, by its name, or by its `#!` line when the name says nothing.
+priv fn language_of(name: str, first_line: str) -> str {
+    let language = language_of_name(name)
+    if language.is_empty() && name.contains(".") {
+        language = language_of_extension(after_last(name, '.'))
+    }
+    if language.is_empty() {
+        language = language_of_extension(shebang_program(first_line))
+    }
+    language
+}
+
+/// What goes before and after the text of a comment line in this kind of file, or `None` when it has no
+/// comments. An unknown kind gets `#`, as most settings files do.
+pub fn comment_marks(name: str, first_line: str) -> Option<(str, str)> {
+    match std.text.ascii_lower_str(language_of(name, first_line)) {
+        "markdown" | "html" | "htm" | "xml" | "svg" | "vue" => .Some(("<!-- ", " -->")),
+        "css" => .Some(("/* ", " */")),
+        "c" | "h" | "cc" | "cpp" | "hpp" | "js" | "mjs" | "cjs" | "jsx" | "ts" | "tsx" | "node" | "deno" | "bun"
+            | "rs" | "go" | "java" | "kt" | "kts" | "swift" | "cs" | "php" | "scss" | "less" | "dart" | "zig"
+            | "scala" | "groovy" | "gradle" | "proto" | "qml" | "jsonc" | "blood" | "glsl" | "typ" => .Some(("// ", "")),
+        "lua" | "sql" | "hs" | "elm" | "adb" | "ads" => .Some(("-- ", "")),
+        "el" | "lisp" | "clj" | "scm" | "asm" => .Some(("; ", "")),
+        "tex" | "erl" => .Some(("% ", "")),
+        "vim" => .Some(("\" ", "")),
+        "json" | "csv" | "tsv" => .None,
+        _ => .Some(("# ", "")),
+    }
+}
+
+/// Whether blanks at the end of a line mean something, as in Markdown, where two of them break the line.
+pub fn keeps_blanks(name: str) -> bool { language_of(name, "") == "markdown" }
+
+/// Picks the colouring from what the file is written in.
+pub fn Painter.for_file(name: str, first_line: str) -> Painter {
+    let language = language_of(name, first_line)
+    if language == "markdown" {
+        return Painter { syntax: .Markdown, lexer: syntax.start("") }
+    }
+    let lexer = syntax.start(language)
+    let kind: Syntax = match lexer.language {
+        syntax.Lang.Plain => .Plain,
+        syntax.Lang.Shell => .Shell,
+        syntax.Lang.Config => .Config,
+        _ => .Code,
+    }
+    Painter { syntax: kind, lexer }
+}
+
+/// Writes the spans of `line` (without its line break) to `out` and moves on to the next line.
+pub fn Painter.line(mut p: Painter, line: str, mut out: Vec<Span>) {
+    out.clear()
+    match p.syntax {
+        .Plain => {},
+        .Markdown => markdown_line(mut p, line, mut out),
+        .Shell | .Config | .Code => code_line(mut p, line, mut out),
+    }
+}
+
+priv fn markdown_line(mut p: Painter, line: str, mut out: Vec<Span>) {
+    let text = line.trim()
+    if text.starts_with("```") || text.starts_with("~~~") {
+        p.fenced = !p.fenced
+        return
+    }
+    if p.fenced { return }
+    let whole = line.len()
+    if is_heading(line) {
+        out.push(Span { start: 0, end: whole, weight: .Bold })
+    } else if text.starts_with("- [x]") || text.starts_with("- [X]") || text.starts_with("* [x]") || text.starts_with("* [X]") {
+        out.push(Span { start: 0, end: whole, weight: .Dim })
+    }
+}
+
+priv fn is_heading(line: str) -> bool {
+    let marks: u64 = 0
+    while marks < line.len() && line.byte(marks) == '#' { marks += 1 }
+    marks >= 1 && marks <= 6 && (marks == line.len() || line.byte(marks) == ' ')
+}
+
+priv fn code_line(mut p: Painter, line: str, mut out: Vec<Span>) {
+    let runs: Vec<syntax.Span> = []
+    syntax.lex_line(mut p.lexer, line, mut runs)
+    let table = p.syntax is .Config && line.starts_with("[")
+    let flag_end: u64 = 0
+    for run in runs {
+        if run.start < flag_end { continue }
+        let weight: Weight = if run.tone is .Comment {
+            .Dim
+        } else if table {
+            .Bold
+        } else if p.syntax is .Shell {
+            flag_end = flag_at(line, run.start, run.tone)
+            if flag_end > run.start {
+                .Dim
+            } else if !(run.tone is .StringLit) && is_shell_word(line[run.start..run.end]) {
+                .Bold
+            } else {
+                .Plain
+            }
+        } else if run.tone is .Keyword {
+            .Bold
+        } else {
+            .Plain
+        }
+        if weight is .Plain { continue }
+        let end = std.num.max<u64>(run.end, flag_end)
+        let last = out.len()
+        if last > 0 && out[last - 1].end == run.start && out[last - 1].weight == weight {
+            out[last - 1].end = end
+        } else {
+            out.push(Span { start: run.start, end, weight })
+        }
+    }
+}
+
+/// Where the command flag starting at `at` ends, or `0` when none starts there. A flag follows a
+/// blank and is one or two dashes, then letters, digits, `_` or `-`.
+priv fn flag_at(line: str, at: u64, tone: syntax.Tone) -> u64 {
+    if tone is .StringLit || at == 0 || line.byte(at) != '-' { return 0 }
+    if line.byte(at - 1) != ' ' && line.byte(at - 1) != '\t' { return 0 }
+    let end = at + 1
+    while end < line.len() && is_flag_byte(line.byte(end)) { end += 1 }
+    let dashes: u64 = if end > at + 1 && line.byte(at + 1) == '-' { 2 } else { 1 }
+    if end > at + dashes { end } else { 0 }
+}
+
+priv fn is_flag_byte(b: u8) -> bool {
+    (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+}

@@ -1,0 +1,5 @@
+.blood/
+*.o
+/nib
+/nib.exe
+/backups/

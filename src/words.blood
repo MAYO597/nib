@@ -1,0 +1,93 @@
+/// Completing a word with the words that are in the open files.
+namespace nib
+
+priv const MOST_WORDS: u64 = 50
+/// Larger files are not looked through.
+priv const MOST_TEXT: u64 = 5_000_000
+
+/// The start of the word the cursor is at the end of.
+priv fn Buffer.word_start(b: Buffer) -> u64 {
+    let at = b.caret
+    while at > 0 && b.kind_before(at) is .Word { at = std.text.prev_grapheme(b.text(), at) }
+    at
+}
+
+/// Lists the words that go on with the one at the cursor. When the user `asked` and there is one
+/// such word, it is typed right away.
+pub fn App.suggest(mut app: App, asked: bool) {
+    app.words.clear()
+    app.word = 0
+    let b = app.current
+    let from = app.buffers[b].word_start()
+    let start = app.buffers[b].text()[from..app.buffers[b].caret].clone()
+    if start.is_empty() {
+        if asked { app.message = "Type the start of a word first" }
+        return
+    }
+    app.words = app.words_after(start, from)
+    if !asked { return }
+    if app.words.is_empty() { app.message = "No word starts with $start" }
+    if app.words.len() == 1 { app.take_word() }
+}
+
+/// The words in the open files that start with `start`: the nearest in this file first, then those
+/// in other files.
+priv fn App.words_after(app: App, start: str, from: u64) -> Vec<str> {
+    let ranked: Vec<(u64, str)> = []
+    let places: Map<str, u64> = Map.new()
+    let wanted = std.text.ascii_lower_str(start)
+    for tab in 0..app.buffers.len() {
+        if app.buffers[tab].len() > MOST_TEXT { continue }
+        let text = app.buffers[tab].text().to_owned()
+        let lower = std.text.ascii_lower_str(text)
+        let at: u64 = 0
+        while (try lower.find_from(wanted, at)).ok() is .Some(hit) {
+            let end = hit + wanted.len()
+            at = end
+            if hit > 0 && is_word_at(text, std.text.prev_grapheme(text, hit)) { continue }
+            while end < text.len() && is_word_at(text, end) { end = std.text.next_grapheme(text, end) }
+            at = end
+            if end == hit + wanted.len() || (tab == app.current && hit == from) { continue }
+            let away = if tab != app.current { std.u64.MAX } else if hit > from { hit - from } else { from - hit }
+            let word = text[hit..end].clone()
+            if places.lookup(word) is .Some(i) {
+                if away < ranked[i].0 { ranked[i].0 = away }
+            } else {
+                places.insert(word.clone(), ranked.len())
+                ranked.push((away, word))
+            }
+        }
+    }
+    ranked.sort()
+    let words: Vec<str> = []
+    for (_, word) in ranked { if words.len() < MOST_WORDS { words.push(word.clone()) } }
+    words
+}
+
+/// Keys for the list of words. `false` when the key is not for it.
+pub fn App.key_words(mut app: App, key: Key, mods: u8) -> bool {
+    let count = app.words.len()
+    if count == 0 || mods != 0 { return false }
+    match key {
+        .Down => app.word = (app.word + 1) % count,
+        .Up => app.word = (app.word + count - 1) % count,
+        .Enter | .Tab => app.take_word(),
+        .Escape => app.words.clear(),
+        _ => return false,
+    }
+    true
+}
+
+/// Types the picked word in place of its start.
+pub fn App.take_word(mut app: App) {
+    let word = app.words[app.word].clone()
+    let from = app.buffers[app.current].word_start()
+    let start = app.buffers[app.current].text()[from..app.buffers[app.current].caret].clone()
+    app.words.clear()
+    app.edit_each() { b =>
+        let at = b.caret
+        if at >= start.len() && b.text().is_char_boundary(at - start.len()) && b.text()[at - start.len()..at] == start {
+            b.replace(at - start.len(), at, word, .None)
+        }
+    }
+}

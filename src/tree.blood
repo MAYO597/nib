@@ -1,0 +1,193 @@
+/// The folder tree in the files panel, and renaming and throwing away what is in it.
+namespace nib
+
+/// A row of the tree. `depth` is 0 for what is right in the root folder.
+pub struct Node { pub path: str, pub name: str, pub depth: u64, pub folder: bool, pub unfolded: bool }
+
+/// More rows than this are not shown.
+priv const MOST_NODES: u64 = 5_000
+
+/// Shows the tree of the folder at `root` in the files panel.
+pub fn App.show_tree(mut app: App, root: str) needs { std.sys.Fs } {
+    app.root = root.clone()
+    app.tree = true
+    app.panel_top = 0
+    app.grow_tree()
+}
+
+/// Reads the tree again, as far as its folders are open.
+pub fn App.grow_tree(mut app: App) needs { std.sys.Fs } {
+    if !app.tree { return }
+    let nodes: Vec<Node> = []
+    add_nodes(app.root, 0, app.unfolded, mut nodes)
+    app.nodes = nodes
+}
+
+priv fn add_nodes(folder: str, depth: u64, unfolded: Vec<str>, mut out: Vec<Node>) needs { std.sys.Fs } {
+    for entry in entries_of(folder) {
+        if entry.name.starts_with(".") { continue }
+        if out.len() >= MOST_NODES { return }
+        let path = std.path.join(folder, entry.name)
+        // A link may lead back to a folder above it, so the depth has an end.
+        let open = entry.folder && depth < 32 && unfolded.contains(path)
+        out.push(Node { path: path.clone(), name: entry.name.clone(), depth, folder: entry.folder, unfolded: open })
+        if open { add_nodes(path, depth + 1, unfolded, mut out) }
+    }
+}
+
+/// Opens the file at row `index`, or opens or closes the folder there.
+pub fn App.take_node(mut app: App, index: u64) needs { std.sys.Fs } {
+    let path = app.nodes[index].path.clone()
+    if !app.nodes[index].folder {
+        let _ = app.open_path(path, .None)
+        return
+    }
+    if app.nodes[index].unfolded {
+        app.unfolded = app.unfolded.filter { other => other != path }
+    } else {
+        app.unfolded.push(path)
+    }
+    app.grow_tree()
+}
+
+/// `path` after what was at `old` moved to `new`, or `None` when it was not in there.
+priv fn moved_path(path: str, old: str, new: str) -> Option<str> {
+    let clean = std.path.normalize(path)
+    if clean == old { return .Some(new.clone()) }
+    if clean.starts_with("$old/") { .Some("$new${clean[old.len()..clean.len()]}") } else { .None }
+}
+
+/// Gives the file or folder the prompt is about another name in the same folder.
+pub fn App.rename_to(mut app: App, name: str) needs { std.sys.Fs } {
+    let old = std.path.normalize(app.subject())
+    if name.is_empty() || name.contains("/") || name == "." || name == ".." {
+        app.message = "Type a name without /"
+        return
+    }
+    let new = std.path.join(std.path.parent(old) ?? "/", name)
+    if new == old { return app.close_prompt() }
+    if is_there(new) {
+        app.message = "$name already exists"
+        return
+    }
+    try { std.sys.Fs.rename(old, new)? } catch {
+        std.sys.IoError { kind, .. } => {
+            app.message = "Not renamed: ${kind.message()}"
+            return
+        },
+    }
+    app.close_prompt()
+    for i in 0..app.buffers.len() {
+        if app.buffers[i].path.is_empty() { continue }
+        let .Some(path) = moved_path(app.buffers[i].path, old, new) else { continue }
+        app.forget_copy(i)
+        let (short, folder) = app.name_and_folder(path)
+        app.buffers[i].rename(path, short, folder)
+        app.buffers[i].base_known = false
+    }
+    for i in 0..app.listed.len() {
+        let .Some(path) = moved_path(app.listed[i].path, old, new) else { continue }
+        let (short, folder) = app.name_and_folder(path)
+        app.listed[i] = Listed { path, name: short, folder }
+    }
+    for i in 0..app.unfolded.len() {
+        if moved_path(app.unfolded[i], old, new) is .Some(path) { app.unfolded[i] = path }
+    }
+    app.node = ""
+    app.grow_tree()
+    app.message = "Renamed"
+}
+
+/// Asks before it throws the right-clicked or the current file away.
+pub fn App.ask_trash(mut app: App) {
+    let path = app.subject()
+    if path.is_empty() {
+        app.message = "This text has no file"
+        return
+    }
+    app.node = std.path.normalize(path)
+    app.asking = .Some(.Trash)
+}
+
+pub fn App.answer_trash(mut app: App, asked: Asking, answer: Answer) needs { std.sys.Fs } {
+    let path = std.mem.take(mut app.node)
+    if !(answer is .Yes) { return }
+    try {
+        if asked is .Forever { std.sys.Fs.remove(path)? } else { app.move_to_trash(path)? }
+    } catch {
+        // The trash is on another disk.
+        std.sys.IoError { kind: .Other { code: 18 }, .. } if asked is .Trash => {
+            app.node = path
+            app.asking = .Some(.Forever)
+            return
+        },
+        std.sys.IoError { kind, .. } => {
+            app.message = "Not deleted: ${kind.message()}"
+            return
+        },
+    }
+    // What is open stays open when it has changes, or when it is the last file.
+    let i = app.buffers.len()
+    while i > 0 {
+        i -= 1
+        let inside = !app.buffers[i].path.is_empty() && moved_path(app.buffers[i].path, path, path).is_some()
+        if inside && !app.buffers[i].changed && app.buffers.len() > 1 { app.drop_tab(i) }
+    }
+    let kept: Vec<Listed> = []
+    for l in app.listed {
+        if moved_path(l.path, path, path).is_none() || app.tab_of(l.path).is_some() { kept.push(l.clone()) }
+    }
+    app.listed = kept
+    app.grow_tree()
+    app.message = if asked is .Forever { "Deleted" } else { "Moved to the trash" }
+}
+
+/// Moves `path` to the trash the desktop uses, with a note of where it came from.
+priv fn App.move_to_trash(app: App, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for part in ["files", "info"] {
+        let folder = std.path.join(app.trash, part)
+        if std.sys.Fs.exists(folder)? { continue }
+        std.sys.Fs.make_dir_all(app.trash)?
+        std.sys.Fs.create_dir_mode(folder, 448)?
+    }
+    let name = name_of(path)
+    let count: u64 = 1
+    while std.sys.Fs.exists("${app.trash}/files/$name")? || std.sys.Fs.exists("${app.trash}/info/$name.trashinfo")? {
+        count += 1
+        name = "${name_of(path)}.$count"
+    }
+    let info = "${app.trash}/info/$name.trashinfo"
+    let note = "[Trash Info]\nPath=${escaped(path)}\nDeletionDate=${app.today()}\n"
+    std.sys.Fs.write(info, std.bytes.of_str(note))?
+    try { std.sys.Fs.rename(path, "${app.trash}/files/$name")? } catch {
+        std.sys.IoError { path: at, kind } => {
+            let _ = try std.sys.Fs.remove(info)
+            fail std.sys.IoError { path: at, kind }
+        },
+    }
+}
+
+/// The local date and time, as the trash notes them.
+priv fn App.today(app: App) -> str {
+    let text = std.time.format_rfc3339(std.time.Timestamp { ns: app.clock + app.zone * 1_000_000_000 })
+    text[0..std.num.min<u64>(text.len(), 19)].clone()
+}
+
+/// A path as a URL has it.
+priv fn escaped(path: str) -> str {
+    let out = ""
+    let digits = "0123456789ABCDEF"
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        let plain = (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '/' || b == '-' || b == '_' || b == '.' || b == '~'
+        if plain {
+            out.push(path[i..i + 1])
+        } else {
+            let (high, low) = ((b / 16).to_u64(), (b % 16).to_u64())
+            out.push("%")
+            out.push(digits[high..high + 1])
+            out.push(digits[low..low + 1])
+        }
+    }
+    out
+}

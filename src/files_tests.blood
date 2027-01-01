@@ -1,0 +1,65 @@
+namespace nib
+
+priv fn mode_of(path: str) -> u16 needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.stat(path)?.mode & 511 }
+
+priv fn run(program: str, move args: Vec<str>) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let _ = std.sys.Process.run(std.sys.Command { args, ..std.sys.command(program) })?
+}
+
+test "saving keeps links, hard links and permissions" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("nib")?
+        defer t.close()?
+        let real = t.join("real.sh")?
+        let link = t.join("link.sh")?
+        let twin = t.join("twin.sh")?
+        std.sys.write_text(real, "old")?
+        run("chmod", ["751", real.clone()])?
+        run("ln", ["-s", "real.sh", link.clone()])?
+        save_file(link, "new")?
+        assert std.sys.Fs.read_text(real)? == "new"
+        assert std.sys.Fs.read_link(link)? == "real.sh"
+        assert mode_of(real)? == 489
+        run("ln", [real.clone(), twin.clone()])?
+        save_file(link, "newer")?
+        assert std.sys.Fs.read_text(twin)? == "newer"
+        assert mode_of(real)? == 489
+    }
+}
+
+test "files that cannot be read are refused, and missing ones are new" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("nib")?
+        defer t.close()?
+        let secret = t.join("secret")?
+        std.sys.write_text(secret, "x")?
+        run("chmod", ["000", secret.clone()])?
+        assert open_file(secret) is .Refused { .. }
+        run("chmod", ["400", secret.clone()])?
+        assert open_file(secret) is .Text { .. }
+        assert (try save_file(secret, "y")).is_err()
+        assert std.sys.Fs.read_text(secret)? == "x"
+        std.sys.Fs.write(t.join("binary")?, [0xffu8, 0xfe, 0x00])?
+        assert open_file(t.join("binary")?) is .Refused { .. }
+        assert open_file(t.path()) is .Refused { .. }
+        assert open_file("/dev/zero") is .Refused { .. }
+        assert open_file(t.join("no/such/folder")?) is .Refused { .. }
+        assert open_file(t.join("fresh")?) is .New
+        save_file(t.join("fresh")?, "hi")?
+        assert open_file(t.join("fresh")?) is .Text { .. }
+    }
+}
+
+test "a line after a file name" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/a", "")?
+        std.sys.write_text("/b:7", "")?
+        assert split_spot("/a") == ("/a", .None)
+        assert split_spot("/a:15") == ("/a", .Some((15, 1)))
+        assert split_spot("/a:15:3") == ("/a", .Some((15, 3)))
+        assert split_spot("/a:15:3:") == ("/a", .Some((15, 3)))
+        assert split_spot("/b:7") == ("/b:7", .None)
+        assert split_spot("/b:7:2") == ("/b:7", .Some((2, 1)))
+        assert split_spot("/new:7") == ("/new:7", .None)
+    }
+}

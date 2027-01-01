@@ -1,0 +1,56 @@
+namespace nib
+
+priv const CTRL: u8 = terminal.MOD_CTRL
+
+test "the mockup's config file" {
+    let c = Config.parse("""
+# ~/.config/nib/config.toml
+
+theme = "paper"        # ink, paper or system
+mouse = false
+line_numbers = false
+wrap = true
+tab = 2
+
+[keys]
+save = "ctrl+s"
+find = "alt+f"
+undo = "ctrl+z"
+files = "f5"
+""")
+    assert c.problem == ""
+    assert c.theme == .Paper
+    assert !c.mouse && !c.line_numbers && c.wrap
+    assert c.tab == 2
+    assert c.hint(.Save) == "^S"
+    assert c.hint(.Find) == "alt+f"
+    assert c.hint(.Files) == "f5"
+    assert c.command(Chord { code: 'f', mods: terminal.MOD_ALT }) == .Some(.Find)
+    assert c.command(Chord { code: 'f', mods: CTRL }) == .None
+}
+
+test "defaults match the handoff" {
+    let c = Config.standard()
+    assert c.theme == .Ink
+    let keys = "sfzbxcvdkqyarong/"
+    let commands: Vec<Command> = [.Save, .Find, .Undo, .Files, .Cut, .Copy, .Paste, .Duplicate, .Delete, .Quit, .Redo, .SelectAll, .Replace, .Open, .New, .GoTo, .Comment]
+    for i in 0..commands.len() {
+        assert c.command(Chord { code: keys.byte(i).to_u32(), mods: CTRL }) == .Some(commands[i])
+    }
+}
+
+test "a mistake is named and the rest still counts" {
+    assert Config.parse("theme = \"blue\"\ntab = 8").problem == "config.toml: theme is ink, paper or system"
+    assert Config.parse("theme = \"blue\"\ntab = 8").tab == 8
+    assert Config.parse("tab = 0").tab == 4
+    assert Config.parse("[keys]\nsave = \"s\"").problem == "config.toml: save needs a key such as \"ctrl+s\""
+    assert Config.parse("colour = 1").problem == "config.toml: unknown setting colour"
+    assert Config.parse("theme = ").problem.starts_with("config.toml line 1")
+}
+
+test "a rebound key leaves its old command" {
+    let c = Config.parse("[keys]\nsave = \"ctrl+k\"")
+    assert c.command(Chord { code: 'k', mods: CTRL }) == .Some(.Save)
+    assert c.command(Chord { code: 's', mods: CTRL }) == .None
+    assert c.hint(.Delete) == ""
+}

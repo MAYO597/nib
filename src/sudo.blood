@@ -1,0 +1,39 @@
+/// Saving files that only root may write.
+namespace nib
+
+/// Copies the finished text in `from` over the file at `to` with sudo, which asks for the password
+/// itself: nib never sees it. The terminal must be back in its normal state. Returns what went
+/// wrong, or `""`.
+///
+/// `cp` writes into an existing file, so its owner, permissions and links stay. A new file gets
+/// root's normal permissions instead of those of nib's private copy.
+pub fn save_with_sudo(from: str, to: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } {
+    let real = try { std.path.resolve(to)? } catch { std.sys.IoError { kind, .. } => return kind.message() }
+    std.sys.Stdio.eprintln("nib: saving ${printable(real)} with sudo")
+    let argv: Vec<std.bytes.Bytes> = []
+    for word in ["sudo", "--", "cp", "--no-preserve=mode", "--no-target-directory", "--", from.clone(), real.clone()] {
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str(word)
+        argv.push(bytes)
+    }
+    let options = std.sys.SpawnOptions {
+        stdin: .Inherit, stdout: .Inherit, stderr: .Inherit,
+        // In a group of its own sudo could not read the password from the terminal.
+        own_group: false,
+        reset_sigpipe: true,
+    }
+    try {
+        // Ctrl+C at the password is for sudo, and must not take nib and the text along.
+        let signals = std.sys.Signals.open([.Int, .Quit])?
+        let ran = try std.sys.run_raw_inherit(std.sys.RawCommand.new(move argv), options)
+        while ((try std.sys.Signals.try_recv(signals)).ok() ?? .None) is .Some(_) {}
+        std.sys.Signals.close(move signals)?
+        match ran? {
+            .Code { code } if code == 0 => "",
+            _ => "sudo did not do it",
+        }
+    } catch {
+        std.sys.IoError { kind, .. } if kind is .NotFound => "sudo is not installed",
+        std.sys.IoError { kind, .. } => kind.message(),
+    }
+}

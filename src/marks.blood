@@ -1,0 +1,173 @@
+/// Marks beside the lines that changed since git last saw them.
+namespace nib
+
+/// What happened to a line. `Removed` stands at the line above the missing ones.
+@derive(Copy, Eq, Show)
+pub enum Mark { Same, Added, Changed, Removed }
+
+pub service Git {
+    /// The text git has of the file at `path`, from its index. `None` when git does not know it.
+    fn base(path: str) -> Option<str>
+}
+
+priv const MOST_BASE: u64 = 8_000_000
+
+pub layer Git.System: Git needs { std.sys.Process, std.sys.Fs } {
+    fn base(path: str) -> Option<str> {
+        try {
+            let real = std.path.resolve(path)?
+            let command = std.sys.command("git")
+            // Unlike `git show` this never runs a program the repository names.
+            command.args = ["-C", std.path.parent(real) ?? "/", "cat-file", "blob", ":./${name_of(real)}"]
+            command.stderr = .Null
+            command.timeout_ns = 2_000_000_000
+            let ran = std.sys.run_bytes(command, MOST_BASE)?
+            if ran.truncated || !(ran.status is .Code { code } && code == 0) { return .None }
+            (try std.text.from_utf8(ran.stdout)).ok()
+        } catch {
+            std.sys.IoError { .. } => .None,
+        }
+    }
+}
+
+/// For tests: git knows nothing.
+pub layer Git.Absent: Git {
+    fn base(_path: str) -> Option<str> { .None }
+}
+
+/// Asks git about the files in sight that it was not asked about yet.
+pub fn App.tend_marks(mut app: App) needs { Git } {
+    for tab in [app.current, app.other ?? app.current] {
+        if app.buffers[tab].base_known { continue }
+        let path = app.buffers[tab].path.clone()
+        app.buffers[tab].set_base(if path.is_empty() { .None } else { Git.base(path) })
+    }
+}
+
+/// Takes what git answered.
+pub fn Buffer.set_base(mut b: Buffer, base: Option<str>) {
+    b.base = base.clone()
+    b.base_known = true
+    b.marked = .None
+}
+
+/// What happened to `line`, as of the last `mark_lines`.
+pub fn Buffer.mark_at(b: Buffer, line: u64) -> Mark { if line < b.marks.len() { b.marks[line] } else { .Same } }
+
+/// Brings the marks up to date with the text.
+pub fn Buffer.mark_lines(mut b: Buffer) {
+    if b.marked == .Some(b.doc.rev()) { return }
+    b.marked = .Some(b.doc.rev())
+    b.marks.clear()
+    let .Some(base) = b.base else { return }
+    if b.doc.text() == base { return }
+    b.marks = compare_lines(base, b.doc.to_str())
+}
+
+priv fn lines_of(text: str) -> Vec<u64> {
+    let starts: Vec<u64> = [0]
+    let at: u64 = 0
+    loop {
+        let found = std.bytes.find_byte(text, at, text.len(), '\n')
+        if found >= text.len() { break }
+        at = found + 1
+        starts.push(at)
+    }
+    // Where a line after the last one would start.
+    starts.push(text.len() + 1)
+    starts
+}
+
+/// A mark for every line of `new`.
+pub fn compare_lines(old: str, new: str) -> Vec<Mark> {
+    let a = lines_of(old)
+    let b = lines_of(new)
+    let (n, m) = (a.len() - 1, b.len() - 1)
+    let marks: Vec<Mark> = Vec.filled<Mark>(m, .Same)
+    let same = 0u64
+    while same < n && same < m && same_line(old, a, same, new, b, same) { same += 1 }
+    let tail: u64 = 0
+    while tail < n - same && tail < m - same && same_line(old, a, n - 1 - tail, new, b, m - 1 - tail) { tail += 1 }
+    let (rows, cols) = (n - same - tail, m - same - tail)
+    let pairs = match_lines(old, a, new, b, same, rows, cols)
+    // Everything between two matching lines is one change.
+    let (x, y) = (same, same)
+    for i in 0..=pairs.len() {
+        let (next_x, next_y) = if i < pairs.len() { pairs[i] } else { (same + rows, same + cols) }
+        for line in y..next_y { marks[line] = if next_x > x { .Changed } else { .Added } }
+        if next_y == y && next_x > x {
+            let above = less(y, 1)
+            if marks[above] is .Same { marks[above] = .Removed }
+        }
+        x = next_x + 1
+        y = next_y + 1
+    }
+    marks
+}
+
+priv fn same_line(old: str, a: Vec<u64>, i: u64, new: str, b: Vec<u64>, j: u64) -> bool {
+    let size = a[i + 1] - a[i]
+    size == b[j + 1] - b[j] && old[a[i]..a[i] + size - 1] == new[b[j]..b[j] + size - 1]
+}
+
+/// More differences than this in one stretch count as one big change.
+priv const MOST_STEPS: u64 = 400
+
+/// The lines that stay the same in the stretch of `rows` old and `cols` new lines from `from` on, by
+/// Myers' shortest edit script. Diagonal `k` is at `v[k + MOST_STEPS + 1]`.
+priv fn match_lines(old: str, a: Vec<u64>, new: str, b: Vec<u64>, from: u64, rows: u64, cols: u64) -> Vec<(u64, u64)> {
+    let pairs: Vec<(u64, u64)> = []
+    if rows == 0 || cols == 0 { return pairs }
+    let middle = MOST_STEPS + 1
+    let v: Vec<u64> = Vec.filled<u64>(2 * middle + 1, 0)
+    let before: Vec<Vec<u64>> = []
+    for d in 0..=MOST_STEPS {
+        // Only diagonals up to `d` are in use.
+        before.push(v.slice(middle - d - 1, middle + d + 2))
+        let k = middle - d
+        while k <= middle + d {
+            let down = k == middle - d || (k != middle + d && v[k - 1] < v[k + 1])
+            let x = if down { v[k + 1] } else { v[k - 1] + 1 }
+            // y = x - k, which is never negative here.
+            let y = x + middle - k
+            while x < rows && y < cols && same_line(old, a, from + x, new, b, from + y) {
+                x += 1
+                y += 1
+            }
+            v[k] = x
+            if x >= rows && y >= cols { return walk_back(before, from, rows, cols) }
+            k += 2
+        }
+    }
+    pairs
+}
+
+/// Follows the steps back from the end to find the matching lines.
+priv fn walk_back(before: Vec<Vec<u64>>, from: u64, rows: u64, cols: u64) -> Vec<(u64, u64)> {
+    let back: Vec<(u64, u64)> = []
+    let (x, y) = (rows, cols)
+    let d = before.len() - 1
+    loop {
+        // `before[d]` starts at diagonal -d - 1.
+        let k = x + d + 1 - y
+        let (to_x, to_y): (u64, u64) = (0, 0)
+        if d > 0 {
+            let down = k == 1 || (k != 2 * d + 1 && before[d][k - 1] < before[d][k + 1])
+            let last = if down { k + 1 } else { k - 1 }
+            to_x = before[d][last]
+            to_y = to_x + d + 1 - last
+        }
+        while x > to_x && y > to_y {
+            x -= 1
+            y -= 1
+            back.push((from + x, from + y))
+        }
+        if d == 0 { break }
+        x = to_x
+        y = to_y
+        d -= 1
+    }
+    let pairs: Vec<(u64, u64)> = []
+    for i in 0..back.len() { pairs.push(back[back.len() - 1 - i]) }
+    pairs
+}

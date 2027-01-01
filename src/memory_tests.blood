@@ -1,0 +1,74 @@
+namespace nib
+
+test "copies come back only from a nib that is gone" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/h")?
+        for pid in [7u64, 8, 9] { std.sys.Fs.make_dir_all("/proc/$pid")? }
+        std.sys.write_text("/proc/7/comm", "nib\n")?
+        std.sys.write_text("/proc/8/comm", "nib\n")?
+        std.sys.write_text("/proc/9/comm", "fish\n")?
+        let mine = Memory { folder: "/h/state/nib", pid: 7 }
+        assert mine.leftovers("/h/a").is_empty()
+        for pid in [5u64, 8, 9] {
+            let other = Memory { folder: mine.folder.clone(), pid }
+            other.keep_copy("/h/a", "text $pid")?
+            other.keep_copy("/h/b", "other file")?
+        }
+        let name = std.sys.Fs.list(mine.folder)?[0].name
+        let unfinished = "${mine.folder}/.$name.blood-tmp-5-1"
+        std.sys.write_text(unfinished, "te")?
+        // 5 is gone, 8 is a running nib, and 9 is another program by now.
+        let found = mine.leftovers("/h/a")
+        assert !std.sys.Fs.exists(unfinished)?
+        assert found.len() == 2
+        assert found[0].text == "text 5"
+        assert found[1].text == "text 9"
+        mine.keep_copy("/h/a", "mine")?
+        mine.forget_copy("/h/a")
+        drop_copy(found[0].copy)
+        assert mine.leftovers("/h/a").len() == 1
+    }
+}
+
+test "copies are private and a link shares them with its file" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("nib")?
+        defer t.close()?
+        let real = t.join("real")?
+        std.sys.write_text(real, "x")?
+        let _ = std.sys.Process.run(std.sys.Command { args: ["-s", "real", t.join("link")?], ..std.sys.command("ln") })?
+        let r = Memory { folder: t.join("state/nib")?, pid: 1 }
+        r.keep_copy(t.join("link")?, "secret")?
+        r.keep_copy(t.join("link")?, "secret 2")?
+        let other = Memory { folder: r.folder.clone(), pid: 4_000_000_000 }
+        let found = Memory { folder: r.folder.clone(), pid: 1 }.leftovers(real)
+        assert found.len() == 1
+        assert found[0].text == "secret 2"
+        assert std.sys.Fs.stat(found[0].copy)?.mode & 511 == 384
+        assert std.sys.Fs.stat(r.folder)?.mode & 511 == 448
+        other.forget_copy(real)
+        assert std.sys.Fs.exists(found[0].copy)?
+    }
+}
+
+test "the folder for copies" {
+    assert Memory.at("/s", "/h", 1) is .Some(r) && r.folder == "/s/nib"
+    assert Memory.at("", "/h", 1) is .Some(r) && r.folder == "/h/.local/state/nib"
+    assert Memory.at("", "", 1).is_none()
+}
+
+test "only the last places are kept" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/h")?
+        let r = Memory { folder: "/h/state/nib", pid: 7 }
+        assert r.last_spot("/a").is_none()
+        let spots = [Spot { path: "/f$i", line: i + 1, character: 2 } for i in 0..510]
+        r.remember(spots)
+        assert r.last_spot("/f0").is_none()
+        assert r.last_spot("/f509") == .Some((510, 2))
+        r.remember([Spot { path: "/f509", line: 3, character: 4 }, Spot { path: "/f508", line: 1, character: 1 }])
+        assert r.last_spot("/f509") == .Some((3, 4))
+        assert r.last_spot("/f508").is_none()
+        assert r.last_spot("/f507") == .Some((508, 2))
+    }
+}

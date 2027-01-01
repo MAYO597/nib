@@ -1,0 +1,667 @@
+namespace nib
+
+priv fn open(text: str) -> Buffer { Buffer.new("/t/a.txt", "a.txt", "/t", text) }
+priv fn type_in(mut b: Buffer, text: str) {
+    for c in text.chars() {
+        let one = ""
+        one.push_char(c)
+        b.insert(one, .Typing)
+    }
+}
+priv const FRAME: Frame = Frame { width: 20, height: 5 }
+
+test "lines and positions" {
+    let b = open("one\ntwo\n")
+    assert b.line_count() == 3
+    assert b.line_text(1) == "two"
+    assert b.line_text(2) == ""
+    b.move_to(6, false)
+    assert b.position() == (2, 3)
+    assert b.line_of(3) == 0
+    assert b.line_of(4) == 1
+}
+
+test "undo takes back a whole run of typing" {
+    let b = open("")
+    type_in(mut b, "hello")
+    assert b.undo()
+    assert b.text() == ""
+    assert b.redo()
+    assert b.text() == "hello"
+    assert b.caret == 5
+    assert !b.redo()
+}
+
+test "moving the cursor and new lines end a run" {
+    let b = open("")
+    type_in(mut b, "ab")
+    b.new_line()
+    type_in(mut b, "cd")
+    b.go_left(false)
+    type_in(mut b, "x")
+    assert b.text() == "ab\ncxd"
+    assert b.undo()
+    assert b.text() == "ab\ncd"
+    assert b.undo()
+    assert b.text() == "ab"
+    assert b.undo()
+    assert b.text() == ""
+    assert !b.undo()
+}
+
+test "erasing is its own run and typing over a selection undoes to it" {
+    let b = open("abcdef")
+    b.move_to(6, false)
+    b.erase_back()
+    b.erase_back()
+    assert b.text() == "abcd"
+    b.select(1, 3)
+    type_in(mut b, "XY")
+    assert b.text() == "aXYd"
+    assert b.undo()
+    assert b.text() == "abcd"
+    assert b.selection() == (1, 3)
+    assert b.undo()
+    assert b.text() == "abcdef"
+}
+
+test "changed follows the text on disk" {
+    let b = open("a")
+    type_in(mut b, "b")
+    assert b.changed
+    assert b.undo()
+    assert !b.changed
+    type_in(mut b, "c")
+    b.mark_saved()
+    assert !b.changed
+    assert b.undo()
+    assert b.changed
+}
+
+test "line commands" {
+    let b = open("one\ntwo\nthree")
+    b.move_to(5, false)
+    b.duplicate_lines()
+    assert b.text() == "one\ntwo\ntwo\nthree"
+    assert b.position() == (3, 1)
+    b.delete_lines()
+    assert b.text() == "one\ntwo\nthree"
+    assert b.position() == (3, 1)
+    assert b.copied_text() == "three\n"
+    b.delete_lines()
+    assert b.text() == "one\ntwo\n"
+    b.move_to(0, false)
+    b.cut()
+    assert b.text() == "two\n"
+}
+
+test "windows line breaks are kept and stay out of sight" {
+    let b = open("one\r\ntwo\r\n")
+    assert b.line_text(0) == "one"
+    b.go_end(false)
+    assert b.caret == 3
+    b.new_line()
+    assert b.text() == "one\r\n\r\ntwo\r\n"
+    b.paste("a\nb")
+    assert b.text() == "one\r\na\r\nb\r\ntwo\r\n"
+    b.erase_back()
+    b.erase_back()
+    assert b.text() == "one\r\na\r\ntwo\r\n"
+}
+
+test "control characters become dots and tabs fill to the next stop" {
+    let b = open("a\u{1b}[31m\tx\u{202e}\u{7f}")
+    let glyphs: Vec<Glyph> = []
+    assert b.layout(0, FRAME, mut glyphs) == 1
+    assert glyphs[1].shape == .Dot
+    assert glyphs[1].width == 1
+    assert glyphs[6].shape == .Tab
+    assert glyphs[6].width == 2
+    assert glyphs[7].col == 8
+    assert glyphs[8].shape == .Dot
+    assert glyphs[9].shape == .Dot
+}
+
+test "up and down keep the column past a short line" {
+    let b = open("abcdef\nab\nabcdef")
+    b.move_to(5, false)
+    b.go_rows(true, 1, false, FRAME)
+    assert b.position() == (2, 3)
+    b.go_rows(true, 1, false, FRAME)
+    assert b.position() == (3, 6)
+    b.go_rows(true, 1, true, FRAME)
+    assert b.caret == b.len()
+    assert b.selected() == "f"
+}
+
+test "wrap splits long lines and the cursor walks the rows" {
+    let wrapped = Frame { width: 5, height: 3, wrap: true }
+    let b = open("abcdefghij\nz")
+    assert b.place_of(5, wrapped) == (Row { line: 0, sub: 1 }, 1)
+    assert b.place_of(10, wrapped) == (Row { line: 0, sub: 2 }, 2)
+    b.move_to(1, false)
+    b.go_rows(true, 1, false, wrapped)
+    assert b.caret == 5
+    assert b.last_top(wrapped) == Row { line: 0, sub: 1 }
+    assert b.byte_at(Row { line: 0, sub: 0 }, 4, wrapped) == 3
+}
+
+test "scrolling stops at the ends and reveal follows the cursor" {
+    let b = open("1\n2\n3\n4\n5\n6\n7\n8\n9\n10")
+    b.scroll(true, 99, FRAME)
+    assert b.top.line == 5
+    b.scroll(false, 3, FRAME)
+    assert b.top.line == 2
+    b.reveal(0, 0, FRAME)
+    assert b.top.line == 0
+    b.reveal(b.len(), b.len(), FRAME)
+    assert b.top.line == 5
+    b.jump(1, 5, FRAME)
+    assert b.top.line == 0
+    b.jump(5, 5, FRAME)
+    assert b.top.line == 5
+}
+
+test "find ignores case" {
+    let b = open("Dir dir xdirdir")
+    assert [h.from for h in b.find_all("DIR", How {})] == [0u64, 4, 9, 12]
+    assert b.find_all("", How {}).is_empty()
+}
+
+test "tab key follows the file" {
+    let b = open("ab")
+    b.move_to(2, false)
+    b.indent(FRAME)
+    assert b.text() == "ab  "
+    let make = open("all:\n\techo")
+    make.move_to(0, false)
+    make.indent(FRAME)
+    assert make.text() == "\tall:\n\techo"
+}
+
+test "emoji and accents are single steps" {
+    let b = open("e\u{301}👩‍🚀x")
+    b.go_right(false)
+    assert b.caret == 3
+    b.go_right(false)
+    b.erase_back()
+    assert b.text() == "e\u{301}x"
+}
+
+test "a new line keeps the indent" {
+    let b = open("if x\n    echo")
+    b.move_to(b.len(), false)
+    b.new_line()
+    assert b.text() == "if x\n    echo\n    "
+    // A second Enter does not leave spaces behind.
+    b.new_line()
+    assert b.text() == "if x\n    echo\n\n    "
+    type_in(mut b, "y")
+    assert b.undo()
+    assert b.text() == "if x\n    echo\n    "
+    let tabs = open("\t\tx y")
+    tabs.move_to(3, false)
+    tabs.new_line()
+    assert tabs.text() == "\t\tx\n\t\t y"
+    // From inside the indent only the part before the cursor repeats.
+    let inside = open("    x")
+    inside.move_to(2, false)
+    inside.new_line()
+    assert inside.text() == "  \n    x"
+    let windows = open("  a\r\n")
+    windows.move_to(3, false)
+    windows.new_line()
+    assert windows.text() == "  a\r\n  \r\n"
+}
+
+test "tab and shift+tab move the selected lines" {
+    let frame = Frame { width: 20, height: 5, tab: 4 }
+    let b = open("one\n\n  two\nthree")
+    b.select(1, 11)
+    b.indent_lines(frame)
+    assert b.text() == "    one\n\n      two\nthree"
+    assert b.selection() == (5, 19)
+    b.outdent_lines(frame)
+    assert b.text() == "one\n\n  two\nthree"
+    assert b.selection() == (1, 11)
+    b.outdent_lines(frame)
+    assert b.text() == "one\n\ntwo\nthree"
+    assert b.undo()
+    assert b.undo()
+    assert b.undo()
+    assert b.text() == "one\n\n  two\nthree"
+    assert b.selection() == (1, 11)
+    // Lines selected whole stay selected whole, and the line after them is left alone.
+    b.select(0, 4)
+    b.indent_lines(frame)
+    assert b.text() == "    one\n\n  two\nthree"
+    assert b.selection() == (0, 8)
+    let make = open("a:\n\tx\n\ty")
+    make.select(make.len(), 3)
+    make.indent_lines(frame)
+    assert make.text() == "a:\n\t\tx\n\t\ty"
+    assert make.caret == 3
+    make.move_to(make.len(), false)
+    make.outdent_lines(frame)
+    assert make.text() == "a:\n\t\tx\n\ty"
+}
+
+test "words" {
+    let b = open("nmap --min_rate café\n\nx")
+    assert b.word_at(1) == (0, 4)
+    assert b.word_at(4) == (4, 5)
+    assert b.word_at(5) == (5, 7)
+    assert b.word_at(9) == (7, 15)
+    assert b.word_at(21) == (16, 21)
+    assert b.word_at(22) == (22, 22)
+    assert b.whole_line_at(3) == (0, 22)
+    assert b.whole_line_at(23) == (23, 24)
+    b.move_to(0, false)
+    let stops: Vec<u64> = []
+    for _ in 0..6 {
+        b.go_word_right(false)
+        stops.push(b.caret)
+    }
+    assert stops == [4u64, 7, 15, 21, 24, 24]
+    stops.clear()
+    for _ in 0..6 {
+        b.go_word_left(true)
+        stops.push(b.caret)
+    }
+    assert stops == [23u64, 16, 7, 5, 0, 0]
+    assert b.anchor == 24
+}
+
+test "new text from outside keeps the cursor and can be undone" {
+    let b = open("one\ntwo\nthree\n")
+    b.move_to(9, false)
+    b.reload("zero\none\ntwo\nthree\n")
+    assert b.position() == (4, 2)
+    assert !b.changed
+    assert b.undo()
+    assert b.text() == "one\ntwo\nthree\n"
+    assert b.changed
+    b.become("é")
+    b.become("è")
+    assert b.text() == "è"
+    b.become("")
+    assert b.text() == ""
+    b.become("a\r\n")
+    b.become("a\rb\r\n")
+    assert b.text() == "a\rb\r\n"
+}
+
+test "replacing everything is one step" {
+    let b = open("dir Dir xdir end")
+    b.move_to(13, false)
+    swap_all_in(mut b, "dir", "folder", How {})
+    assert b.text() == "folder folder xfolder end"
+    assert b.caret == 22
+    assert b.undo()
+    assert b.text() == "dir Dir xdir end"
+    swap_all_in(mut b, "dir", "", How {})
+    assert b.text() == "  x end"
+}
+
+test "becoming any other text is exact" (seed: u64) {
+    let r = std.rand.seeded(seed)
+    let parts = ["a", "b", "\n", "\r\n", "é", "è", "漢", "e\u{301}", "\t"]
+    let b = open("")
+    for _ in 0..40 {
+        let wanted = ""
+        for _ in 0..r.below(8) { wanted.push(parts[r.below(9)]) }
+        b.move_to(b.text().floor_char_boundary(r.below(b.len() + 1)), false)
+        let before = b.text().to_owned()
+        b.become(wanted)
+        assert b.text() == wanted
+        assert wanted.is_char_boundary(b.caret)
+        if before != wanted {
+            assert b.undo()
+            assert b.text() == before
+            assert b.redo()
+        }
+    }
+}
+
+test "moving lines" {
+    let b = open("one\ntwo\nthree\n")
+    b.move_to(1, false)
+    b.move_lines(true)
+    assert b.text() == "two\none\nthree\n"
+    assert b.position() == (2, 2)
+    b.move_lines(true)
+    assert b.text() == "two\nthree\none\n"
+    // The last line stays above the final line break.
+    b.move_lines(true)
+    assert b.text() == "two\nthree\none\n"
+    b.select(4, 14)
+    b.move_lines(false)
+    assert b.text() == "three\none\ntwo\n"
+    assert b.selected() == "three\none\n"
+    b.move_lines(false)
+    b.move_lines(true)
+    assert b.text() == "two\nthree\none\n"
+    assert b.selected() == "three\none\n"
+    for _ in 0..4 { assert b.undo() }
+    assert b.text() == "one\ntwo\nthree\n"
+    // Without a final line break, and with Windows ones.
+    let open_end = open("a\r\nbb")
+    open_end.move_to(4, false)
+    open_end.move_lines(false)
+    assert open_end.text() == "bb\r\na"
+    assert open_end.position() == (1, 2)
+    open_end.select(0, 4)
+    open_end.move_lines(true)
+    assert open_end.text() == "a\r\nbb"
+    assert open_end.selected() == "bb"
+}
+
+test "comments go on and off" {
+    let b = open("if x\n\n  echo\n    y\n")
+    b.select(6, 19)
+    b.toggle_comment("# ", "")
+    assert b.text() == "if x\n\n  # echo\n  #   y\n"
+    b.toggle_comment("# ", "")
+    assert b.text() == "if x\n\n  echo\n    y\n"
+    assert b.selection() == (6, 19)
+    // One plain line among them turns them all into comments.
+    b.select(0, b.len())
+    b.toggle_comment("# ", "")
+    b.move_to(0, false)
+    b.toggle_comment("# ", "")
+    b.select(0, b.len())
+    b.toggle_comment("# ", "")
+    assert b.text() == "# if x\n\n# #   echo\n# #     y\n"
+    let html = open("<p>a</p>  ")
+    html.toggle_comment("<!-- ", " -->")
+    assert html.text() == "<!-- <p>a</p> -->  "
+    assert html.caret == 5
+    html.toggle_comment("<!-- ", " -->")
+    assert html.text() == "<p>a</p>  "
+    let tight = open("#x\n#")
+    tight.select(0, 4)
+    tight.toggle_comment("# ", "")
+    assert tight.text() == "x\n"
+    let none = open("\n")
+    none.toggle_comment("# ", "")
+    assert none.text() == "\n"
+}
+
+test "erasing words" {
+    let b = open("one two  \n  three four")
+    b.move_to(9, false)
+    b.erase_word_back()
+    assert b.text() == "one \n  three four"
+    b.go_to(2, 3)
+    b.erase_word_back()
+    assert b.text() == "one \nthree four"
+    b.erase_word_back()
+    assert b.text() == "one three four"
+    b.erase_word_forward()
+    assert b.text() == "one  four"
+    b.erase_word_forward()
+    assert b.text() == "one "
+    b.erase_word_forward()
+    b.select(0, 2)
+    b.erase_word_back()
+    assert b.text() == "e "
+    assert b.undo()
+    assert b.undo()
+    assert b.text() == "one  four"
+}
+
+test "going to a place" {
+    let b = open("one\r\ntwo\r\nthree")
+    b.go_to(2, 3)
+    assert b.position() == (2, 3)
+    b.go_to(2, 99)
+    assert b.position() == (2, 4)
+    b.go_to(99, 1)
+    assert b.position() == (3, 1)
+    b.go_to(0, 0)
+    assert b.caret == 0
+    b.go_edge(true, true)
+    assert b.selected() == b.text()
+}
+
+priv fn swap_all_in(mut b: Buffer, query: str, with: str, how: How) {
+    let .Some(finder) = Finder.new(query, how) else { return }
+    let text = b.text().to_owned()
+    let hits = finder.all(text)
+    b.replace_all(hits, [finder.swap(text, hit, with) for hit in hits])
+}
+
+priv fn cursors(b: Buffer) -> Vec<(u64, u64)> { [(s.anchor, s.caret) for s in b.selections().0] }
+
+test "selecting the next match and typing in all places" {
+    let b = open("one two one\ntwo One one")
+    b.move_to(3, false)
+    assert b.select_next()
+    assert b.selected() == "one"
+    assert b.select_next()
+    assert b.select_next()
+    assert cursors(b) == [(0u64, 3u64), (8, 11), (20, 23)]
+    assert !b.select_next()
+    b.each() { b => b.insert("x", .Typing) }
+    b.each() { b => b.insert("yz", .Typing) }
+    assert b.text() == "xyz two xyz\ntwo One xyz"
+    assert cursors(b) == [(3u64, 3u64), (11, 11), (23, 23)]
+    b.each() { b => b.erase_back() }
+    assert b.text() == "xy two xy\ntwo One xy"
+    b.each() { b => b.go_word_left(true) }
+    assert b.copied_text() == "xy\nxy\nxy"
+    assert b.undo()
+    assert b.undo()
+    assert b.text() == "one two one\ntwo One one"
+    assert cursors(b).len() == 3
+    assert b.redo()
+    assert b.text() == "xyz two xyz\ntwo One xyz"
+    assert !b.single()
+}
+
+test "the search for the next match wraps around" {
+    let b = open("ab ab ab")
+    b.select(3, 5)
+    assert b.select_next()
+    assert b.caret == 8
+    assert b.select_next()
+    assert b.caret == 2
+    assert cursors(b) == [(0u64, 2u64), (3, 5), (6, 8)]
+    assert !b.select_next()
+}
+
+test "cursors that meet become one" {
+    let b = open("abcdef gh")
+    b.move_to(2, false)
+    b.others = [Sel { anchor: 4, caret: 4 }, Sel { anchor: 9, caret: 9 }]
+    b.each() { b => b.erase_word_back() }
+    assert b.text() == "ef "
+    assert cursors(b) == [(0u64, 0u64), (3, 3)]
+    b.each() { b => b.erase_word_forward() }
+    assert b.text() == " "
+    assert b.undo()
+    assert b.undo()
+    assert b.text() == "abcdef gh"
+    b.others = [Sel { anchor: 3, caret: 3 }]
+    b.each() { b => b.erase_forward() }
+    assert b.text() == "abef gh"
+    // Any other edit goes back to one cursor.
+    b.others = [Sel { anchor: 7, caret: 7 }]
+    b.delete_lines()
+    assert b.others.is_empty()
+}
+
+test "pasting a line at each cursor" {
+    let b = open("a b")
+    b.select(0, 1)
+    b.others = [Sel { anchor: 2, caret: 3 }]
+    b.paste_each("one\ntwo")
+    assert b.text() == "one two"
+    b.paste_each("x")
+    assert b.text() == "onex twox"
+}
+
+test "random edits with several cursors keep them in the text" {
+    for seed in 1..60 {
+        let r = std.rand.seeded(seed)
+        let b = open("one (two) three\n  four five\n\nsix é seven\n")
+        for _ in 0..40 {
+            if r.below(3) == 0 {
+                let at = b.text().floor_char_boundary(r.below(b.len() + 1))
+                b.move_to(at, false)
+                let other = b.text().floor_char_boundary(r.below(b.len() + 1))
+                b.others = if other > at { [Sel { anchor: other, caret: other }] } else { [] }
+            }
+            match r.below(11) {
+                0 => b.each() { b => b.insert("q", .Typing) },
+                1 => b.each() { b => b.erase_back() },
+                2 => b.each() { b => b.erase_forward() },
+                3 => b.each() { b => b.erase_word_back() },
+                4 => b.each() { b => b.erase_word_forward() },
+                5 => b.each() { b => b.new_line() },
+                6 => b.each() { b => b.type_pair("(") },
+                7 => b.each() { b => b.erase_pair() },
+                8 => b.each() { b => b.go_word_right(true) },
+                9 => { let _ = b.select_next() },
+                _ => { let _ = b.undo() },
+            }
+            let last: u64 = 0
+            for s in b.selections().0 {
+                assert s.start() >= last && s.end() <= b.len()
+                assert b.text().is_char_boundary(s.anchor) && b.text().is_char_boundary(s.caret)
+                last = s.end()
+            }
+        }
+        while b.undo() {}
+        assert b.text() == "one (two) three\n  four five\n\nsix é seven\n"
+    }
+}
+
+test "wrap breaks between words" {
+    let frame = Frame { width: 11, height: 5, wrap: true }
+    let b = open("one two three four fivesixseveneight x")
+    assert b.place_of(8, frame) == (Row { line: 0, sub: 1 }, 0)
+    assert b.place_of(14, frame) == (Row { line: 0, sub: 1 }, 6)
+    // `three four` is as wide as the row, so the space after it stands in the last column.
+    assert b.place_of(18, frame) == (Row { line: 0, sub: 1 }, 10)
+    assert b.place_of(19, frame) == (Row { line: 0, sub: 2 }, 0)
+    // A word wider than the window still breaks at the edge.
+    assert b.place_of(29, frame) == (Row { line: 0, sub: 3 }, 0)
+    assert b.byte_at(Row { line: 0, sub: 0 }, 9, frame) == 7
+    // A space at the very end keeps room for the cursor after it.
+    let end = open("three four ")
+    assert end.place_of(11, frame) == (Row { line: 0, sub: 1 }, 1)
+}
+
+test "brackets find their partner" {
+    let b = open("f(a[1], (b))")
+    b.move_to(1, false)
+    assert b.bracket_pair() == .Some((1, 11))
+    b.move_to(12, false)
+    assert b.bracket_pair() == .Some((11, 1))
+    b.move_to(3, false)
+    assert b.bracket_pair() == .Some((3, 5))
+    b.move_to(7, false)
+    assert b.bracket_pair().is_none()
+    let open_end = open("((a)")
+    open_end.move_to(0, false)
+    assert open_end.bracket_pair().is_none()
+}
+
+test "brackets and quotes close themselves" {
+    let b = open("")
+    for c in ["f", "(", "\"", "a", "\"", ")"] { b.type_pair(c) }
+    assert b.text() == "f(\"a\")"
+    assert b.caret == 6
+    b.type_pair("[")
+    b.erase_pair()
+    assert b.text() == "f(\"a\")"
+    let word = open("don")
+    word.move_to(3, false)
+    word.type_pair("'")
+    assert word.text() == "don'"
+    word.select(0, 3)
+    word.type_pair("(")
+    assert word.text() == "(don)'"
+    assert word.selected() == "don"
+    word.move_to(0, false)
+    word.type_pair("[")
+    assert word.text() == "[(don)'"
+}
+
+test "moving the selection" {
+    let b = open("one two three")
+    b.select(4, 8)
+    b.move_selection(0)
+    assert b.text() == "two one three"
+    assert b.selected() == "two "
+    b.move_selection(2)
+    assert b.text() == "two one three"
+    b.move_selection(13)
+    assert b.text() == "one threetwo "
+    assert b.selected() == "two "
+    assert b.undo()
+    assert b.undo()
+    assert b.text() == "one two three"
+}
+
+test "cleaning up" {
+    let b = open("a  \r\n\t\r\nb \t")
+    b.move_to(3, false)
+    b.clean(false)
+    assert b.text() == "a\r\n\r\nb\r\n"
+    assert b.caret == 1
+    assert b.undo()
+    b.clean(true)
+    assert b.text() == "a  \r\n\t\r\nb \t\r\n"
+    let empty = open("")
+    empty.clean(false)
+    assert empty.text() == ""
+    let blanks = open("a\n  ")
+    blanks.clean(false)
+    assert blanks.text() == "a\n"
+}
+
+test "ways to find" {
+    let b = open("Dir dirs dir_x dir\nfoo12 foo")
+    let at = [h.from for h in b.find_all("dir", How { word: true })]
+    assert at == [0u64, 15]
+    assert b.find_all("dir", How { exact: true }).len() == 3
+    assert b.find_all("dir", How { exact: true, word: true }) == [Hit { from: 15, to: 18 }]
+    assert b.find_all("fo+(\\d*)$", How { regex: true }) == [Hit { from: 25, to: 28 }]
+    assert b.find_all("^D", How { regex: true, exact: true }).len() == 1
+    assert b.find_all("x*", How { regex: true }) == [Hit { from: 13, to: 14 }]
+    assert Finder.new("(", How { regex: true }).is_none()
+    assert b.find_all("(", How { regex: true }).is_empty()
+    swap_all_in(mut b, "(fo+)(\\d+)", "$2-$1", How { regex: true })
+    assert b.text() == "Dir dirs dir_x dir\n12-foo foo"
+    swap_all_in(mut b, "foo", "$1", How {})
+    assert b.text() == "Dir dirs dir_x dir\n12-$1 $1"
+}
+
+test "marks against the text git has" {
+    let old = "a\nb\nc\nd\ne\n"
+    assert compare_lines(old, "a\nb\nc\nd\ne\n") == Vec.filled<Mark>(6, .Same)
+    assert compare_lines(old, "a\nX\nc\nd\ne\n") == [Mark.Same, .Changed, .Same, .Same, .Same, .Same]
+    assert compare_lines(old, "a\nb\nnew\nc\nd\ne\n") == [Mark.Same, .Same, .Added, .Same, .Same, .Same, .Same]
+    assert compare_lines(old, "a\nb\ne\n") == [Mark.Same, .Removed, .Same, .Same]
+    assert compare_lines(old, "b\nc\nd\nz\n") == [Mark.Removed, .Same, .Same, .Changed, .Same]
+    assert compare_lines("", "a\n") == [Mark.Added, .Same]
+}
+
+test "marks for random changes" {
+    for seed in 1..200 {
+        let r = std.rand.seeded(seed)
+        let lines = ["line ${r.below(6)}" for _ in 0..r.below(20) + 1]
+        let old = std.text.join(lines, "\n")
+        for _ in 0..r.below(6) { lines[r.below(lines.len())] = "changed" }
+        for _ in 0..r.below(4) { lines.insert(r.below(lines.len() + 1), "added")? }
+        for _ in 0..r.below(4) { if lines.len() > 1 { let _ = try lines.remove(r.below(lines.len())) } }
+        let marks = compare_lines(old, std.text.join(lines, "\n"))
+        assert marks.len() == lines.len()
+        // A new line is never taken for an old one.
+        for i in 0..lines.len() {
+            if lines[i] == "changed" || lines[i] == "added" { assert marks[i] is .Changed | .Added }
+        }
+    }
+}

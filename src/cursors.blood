@@ -1,0 +1,295 @@
+/// Several cursors in one text, and the edits that know about pairs of brackets and quotes.
+namespace nib
+
+pub fn Sel.start(s: Sel) -> u64 { std.num.min<u64>(s.anchor, s.caret) }
+pub fn Sel.end(s: Sel) -> u64 { std.num.max<u64>(s.anchor, s.caret) }
+
+/// All selections in the order of the text, and which of them is the main one.
+pub fn Buffer.selections(b: Buffer) -> (Vec<Sel>, u64) {
+    let main = Sel { anchor: b.anchor, caret: b.caret, goal: b.goal }
+    let all: Vec<Sel> = []
+    let index: u64 = 0
+    let placed = false
+    for sel in b.others {
+        if !placed && main.start() < sel.start() {
+            index = all.len()
+            all.push(main)
+            placed = true
+        }
+        all.push(sel)
+    }
+    if !placed {
+        index = all.len()
+        all.push(main)
+    }
+    (all, index)
+}
+
+/// Makes `change` at every cursor, as one undo step. It goes from the last cursor to the first, so
+/// that an edit only moves the places that are done.
+pub fn Buffer.each(mut b: Buffer, change: (mut Buffer) -> ()) {
+    if b.others.is_empty() {
+        change(mut b)
+        return
+    }
+    let (sels, main) = b.selections()
+    let before = Step { edits: 0, anchor: b.anchor, caret: b.caret, others: std.mem.take(mut b.others) }
+    let old_run = b.run
+    let steps = b.undo.len()
+    let i = sels.len()
+    while i > 0 {
+        i -= 1
+        let size = b.doc.len()
+        let rev = b.doc.rev()
+        b.anchor = sels[i].anchor
+        b.caret = sels[i].caret
+        b.goal = sels[i].goal
+        b.run = .None
+        b.lowest = size
+        change(mut b)
+        sels[i] = Sel { anchor: b.anchor, caret: b.caret, goal: b.goal }
+        if b.doc.rev() == rev { continue }
+        for j in 0..sels.len() {
+            if j < i {
+                // An edit may reach back over the cursor before it.
+                sels[j].anchor = std.num.min<u64>(sels[j].anchor, b.lowest)
+                sels[j].caret = std.num.min<u64>(sels[j].caret, b.lowest)
+            } else if j > i {
+                sels[j].anchor = std.num.max<u64>(less(sels[j].anchor + b.doc.len(), size), b.caret)
+                sels[j].caret = std.num.max<u64>(less(sels[j].caret + b.doc.len(), size), b.caret)
+            }
+        }
+    }
+    let edits: u64 = 0
+    while b.undo.len() > steps {
+        let .Some(step) = (try b.undo.pop()).ok() else { break }
+        edits += step.edits
+    }
+    let run: Run = if edits > 0 { b.run } else { .None }
+    if edits > 0 {
+        if steps > 0 && !(run is .None) && run == old_run {
+            b.undo[steps - 1].edits += edits
+        } else {
+            before.edits = edits
+            b.undo.push(before)
+        }
+    }
+    b.set_selections(sels, main)
+    b.run = run
+}
+
+/// Takes over `sels`, which are in order. Those that run into each other become one.
+priv fn Buffer.set_selections(mut b: Buffer, sels: Vec<Sel>, main: u64) {
+    let kept: Vec<Sel> = []
+    let index: u64 = 0
+    for i in 0..sels.len() {
+        let sel = sels[i]
+        let last = kept.len()
+        if last > 0 && (sel.start() < kept[last - 1].end() || sel.start() == kept[last - 1].start()) {
+            let (from, to) = (kept[last - 1].start(), std.num.max<u64>(kept[last - 1].end(), sel.end()))
+            kept[last - 1] = if sel.caret < sel.anchor { Sel { anchor: to, caret: from } } else { Sel { anchor: from, caret: to } }
+        } else {
+            kept.push(sel)
+        }
+        if i == main { index = kept.len() - 1 }
+    }
+    b.others.clear()
+    for i in 0..kept.len() { if i != index { b.others.push(kept[i]) } }
+    b.anchor = kept[index].anchor
+    b.caret = kept[index].caret
+    b.goal = kept[index].goal
+}
+
+/// Goes back to one cursor. `false` when there was only one.
+pub fn Buffer.single(mut b: Buffer) -> bool {
+    let many = !b.others.is_empty()
+    b.others.clear()
+    many
+}
+
+/// Selects the word at the cursor, or else the next place with the selected text as well. `false`
+/// when there is no such place.
+pub fn Buffer.select_next(mut b: Buffer) -> bool {
+    if !b.has_selection() {
+        let at = b.caret
+        let (from, to) = b.word_at(at)
+        if (from == to || !(b.kind_at(from) is .Word)) && at > b.starts[b.line_of(at)] {
+            let pair = b.word_at(std.text.prev_grapheme(b.doc.text(), at))
+            from = pair.0
+            to = pair.1
+        }
+        if from == to || !(b.kind_at(from) is .Word) { return false }
+        b.select(from, to)
+        // Another cursor may have been in the same word.
+        let (sels, main) = b.selections()
+        b.set_selections(sels, main)
+        return true
+    }
+    let wanted = b.selected()
+    let start = b.selection().1
+    let (sels, _) = b.selections()
+    let at = start
+    let wrapped = false
+    loop {
+        let hit = (try b.doc.text().find_from(wanted, at)).ok()
+        let .Some(from) = hit else {
+            if wrapped { return false }
+            wrapped = true
+            at = 0
+            continue
+        }
+        if wrapped && from >= start { return false }
+        let to = from + wanted.len()
+        let taken = false
+        for sel in sels { if from < sel.end() && to > sel.start() { taken = true } }
+        if taken {
+            at = to
+            continue
+        }
+        let all: Vec<Sel> = []
+        let before: u64 = 0
+        for sel in sels { if sel.start() <= from { before += 1 } }
+        for i in 0..before { all.push(sels[i]) }
+        all.push(Sel { anchor: from, caret: to })
+        for i in before..sels.len() { all.push(sels[i]) }
+        b.set_selections(all, before)
+        b.run = .None
+        return true
+    }
+}
+
+/// Pastes `text` at every cursor, or one line at each when there are as many.
+pub fn Buffer.paste_each(mut b: Buffer, text: str) {
+    let lines: Vec<str> = []
+    for line in text.replace("\r\n", "\n").split("\n") { lines.push(line.clone()) }
+    if b.others.is_empty() || lines.len() != b.others.len() + 1 {
+        b.each() { b => b.paste(text) }
+        return
+    }
+    let i = lines.len()
+    b.each() { b =>
+        i -= 1
+        b.paste(lines[i])
+    }
+}
+
+/// Moves the selected text to byte `to`, as one undo step, and keeps it selected.
+pub fn Buffer.move_selection(mut b: Buffer, to: u64) {
+    let (from, end) = b.selection()
+    if to >= from && to <= end { return }
+    let text = b.selected()
+    let size = text.len()
+    if to < from {
+        text.push(b.doc.text()[to..from])
+        b.replace(to, end, text, .None)
+        b.select(to, to + size)
+    } else {
+        let out = b.doc.text()[end..to].clone()
+        out.push(text)
+        b.replace(from, to, out, .None)
+        b.select(to - size, to)
+    }
+}
+
+/// Takes the blanks off the ends of lines, unless `keep_blanks`, and ends the last line.
+pub fn Buffer.clean(mut b: Buffer, keep_blanks: bool) {
+    let patches: Vec<Patch> = []
+    let end = b.doc.len()
+    for line in 0..b.starts.len() {
+        let to = b.line_end(line)
+        let from = to
+        if !keep_blanks { while from > b.starts[line] && is_blank(b.doc.text().byte(from - 1)) { from -= 1 } }
+        if from < to { patches.push(Patch { at: from, cut: to - from, text: "" }) }
+        if line + 1 == b.starts.len() && from > b.starts[line] {
+            patches.push(Patch { at: end, cut: 0, text: b.line_break() })
+        }
+    }
+    b.rewrite(patches)
+}
+
+// Brackets
+
+priv fn partner(mark: u8) -> u8 {
+    match mark {
+        '(' => ')', '[' => ']', '{' => '}',
+        ')' => '(', ']' => '[', '}' => '{',
+        _ => 0,
+    }
+}
+
+priv fn opens(mark: u8) -> bool { mark == '(' || mark == '[' || mark == '{' }
+
+/// How far to look for the other bracket of a pair.
+priv const BRACKET_REACH: u64 = 200_000
+
+/// The bracket at the cursor, or else just before it, and its partner.
+pub fn Buffer.bracket_pair(b: Buffer) -> Option<(u64, u64)> {
+    let text = b.doc.text()
+    let at = b.caret
+    if at >= text.len() || partner(text.byte(at)) == 0 {
+        if at == 0 || partner(text.byte(at - 1)) == 0 { return .None }
+        at -= 1
+    }
+    let mark = text.byte(at)
+    let other = partner(mark)
+    let depth: u64 = 1
+    let i = at
+    for _ in 0..BRACKET_REACH {
+        if opens(mark) {
+            i += 1
+            if i == text.len() { return .None }
+        } else {
+            if i == 0 { return .None }
+            i -= 1
+        }
+        let here = text.byte(i)
+        if here == mark { depth += 1 } else if here == other { depth -= 1 }
+        if depth == 0 { return .Some((at, i)) }
+    }
+    .None
+}
+
+/// What closes the bracket or quote `mark`, or `""`.
+priv fn closer(mark: str) -> str {
+    match mark {
+        "(" => ")", "[" => "]", "{" => "}", "\"" => "\"", "'" => "'", "`" => "`",
+        _ => "",
+    }
+}
+
+/// Types `text`, and closes it when it is a bracket or a quote. Selected text goes between the two.
+/// Typing a closing mark that is already there only moves past it.
+pub fn Buffer.type_pair(mut b: Buffer, text: str) {
+    let (from, to) = b.selection()
+    let close = closer(text)
+    if from < to && !close.is_empty() {
+        let out = "$text${b.selected()}$close"
+        b.replace(from, to, out, .None)
+        b.select(from + text.len(), from + out.len() - close.len())
+        return
+    }
+    let size = b.doc.len()
+    let next: u8 = if to < size { b.doc.text().byte(to) } else { '\n' }
+    let closes = text == ")" || text == "]" || text == "}" || close == text
+    if from == to && closes && text.len() == 1 && to < size && next == text.byte(0) {
+        return b.move_to(to + 1, false)
+    }
+    // In front of a word the mark most likely belongs around it, and after one a quote is an apostrophe.
+    let room = is_blank(next) || next == '\n' || next == '\r' || next == ')' || next == ']' || next == '}'
+    let before: u8 = if from > 0 { b.doc.text().byte(from - 1) } else { ' ' }
+    let after_word = close == text && !is_blank(before) && before != '\n' && before != '=' && before != ',' && !opens(before)
+    if close.is_empty() || !room || after_word { return b.insert(text, .Typing) }
+    b.replace(from, to, "$text$close", .Typing)
+    b.caret = from + text.len()
+    b.anchor = b.caret
+}
+
+/// Erases back like Backspace, and takes both marks of an empty pair.
+pub fn Buffer.erase_pair(mut b: Buffer) {
+    let at = b.caret
+    if !b.has_selection() && at > 0 && at < b.doc.len() {
+        let close = closer(b.doc.text()[b.doc.text().floor_char_boundary(at - 1)..at].clone())
+        if !close.is_empty() && b.doc.text().byte(at) == close.byte(0) { return b.replace(at - 1, at + 1, "", .Erasing) }
+    }
+    b.erase_back()
+}

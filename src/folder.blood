@@ -1,0 +1,111 @@
+/// Finding text in all files of a folder.
+namespace nib
+
+/// Where a folder search stops, so that a search in a huge folder ends too.
+priv const MOST_FILES: u64 = 20_000
+priv const MOST_BYTES: u64 = 200_000_000
+priv const MOST_FILE_BYTES: u64 = 5_000_000
+pub const MOST_FOUND: u64 = 500
+
+/// Throws away the results, which are about something else.
+pub fn App.forget_found(mut app: App) {
+    app.prompt.shown.clear()
+    app.prompt.places.clear()
+    app.prompt.picked = .None
+    app.prompt.top = 0
+}
+
+/// Looks for what is typed in the files below the root folder. Open files count as they are in nib.
+pub fn App.find_in_folder(mut app: App) needs { std.sys.Fs } {
+    app.forget_found()
+    let query = app.prompt.field.text.clone()
+    if query.is_empty() {
+        app.message = "Type a text to look for"
+        return
+    }
+    let .Some(finder) = Finder.new(query, app.search.how) else {
+        app.message = "Not a regular expression"
+        return
+    }
+    let folders: Vec<str> = [app.root.clone()]
+    let files: u64 = 0
+    let bytes: u64 = 0
+    let full = false
+    while !full && (try folders.pop()).ok() is .Some(folder) {
+        let inside: Vec<str> = []
+        for entry in (try std.sys.Fs.list(folder)).ok() ?? [] {
+            if entry.name.starts_with(".") || entry.name == "node_modules" { continue }
+            let path = std.path.join(folder, entry.name)
+            if entry.kind is .Dir { inside.push(path.clone()) }
+            if full || !(entry.kind is .File) { continue }
+            files += 1
+            let text = app.text_of(path)
+            bytes += text.len()
+            app.add_found(finder, path, text)
+            full = files >= MOST_FILES || bytes >= MOST_BYTES || app.prompt.places.len() >= MOST_FOUND
+        }
+        // The last one goes first, so that folders come by name.
+        for i in 0..inside.len() { folders.push(inside[inside.len() - 1 - i].clone()) }
+    }
+    let count = app.prompt.places.len()
+    if count > 0 { app.prompt.picked = .Some(0) }
+    app.message = if count == 0 {
+        if full { "Nothing in the first $files files" } else { "Nothing found" }
+    } else if full {
+        "First $count found"
+    } else {
+        "$count found"
+    }
+}
+
+/// The text of a file, or `""` when it is too large or not text.
+priv fn App.text_of(app: App, path: str) -> str needs { std.sys.Fs } {
+    if app.tab_of(path) is .Some(tab) { return app.buffers[tab].text().to_owned() }
+    let .Some(stat) = (try std.sys.Fs.stat(path)).ok() else { return "" }
+    if stat.len > MOST_FILE_BYTES { return "" }
+    (try std.sys.Fs.read_text(path)).ok() ?? ""
+}
+
+/// Adds the lines of `text` with a match to the results.
+priv fn App.add_found(mut app: App, finder: Finder, path: str, text: str) {
+    let hits = finder.all(text)
+    if hits.is_empty() || std.bytes.find_byte(text, 0, text.len(), 0) < text.len() { return }
+    let name = if path.starts_with("${app.root}/") { path[app.root.len() + 1..path.len()].clone() } else { path.clone() }
+    let line: u64 = 1
+    let start: u64 = 0
+    let last: u64 = 0
+    for hit in hits {
+        if app.prompt.places.len() >= MOST_FOUND { return }
+        loop {
+            let end = std.bytes.find_byte(text, start, text.len(), '\n')
+            if end >= hit.from || end >= text.len() { break }
+            start = end + 1
+            line += 1
+        }
+        // A line with several matches is one result.
+        if line == last { continue }
+        last = line
+        let end = std.num.min<u64>(std.bytes.find_byte(text, start, text.len(), '\n'), start + 300)
+        let shown = text[start..text.floor_char_boundary(end)].trim().clone()
+        app.prompt.shown.push(Entry { name: "$name:$line  $shown", folder: false })
+        app.prompt.places.push(Place { path: path.clone(), line, hit })
+    }
+}
+
+/// Opens result `index` and selects the match.
+pub fn App.go_to_found(mut app: App, index: u64) needs { std.sys.Fs } {
+    app.prompt.picked = .Some(index)
+    let path = app.prompt.places[index].path.clone()
+    let line = app.prompt.places[index].line
+    let hit = app.prompt.places[index].hit
+    // The prompt closes first, so that the match is brought into view in the room there is then.
+    app.close_prompt()
+    if !app.open_path(path, .Some((line, 1))) { return }
+    let b = app.current
+    let text = app.buffers[b].text().to_owned()
+    // The file may have changed since the search.
+    if hit.to > text.len() || !text.is_char_boundary(hit.from) || !text.is_char_boundary(hit.to) { return }
+    if app.buffers[b].line_of(hit.from) + 1 != line { return }
+    app.buffers[b].select(hit.from, hit.to)
+    app.buffers[b].reveal(hit.from, hit.to, app.frame())
+}

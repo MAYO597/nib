@@ -1,0 +1,25 @@
+name: Bug report
+description: Something does not work as it should
+labels: [bug]
+body:
+  - type: textarea
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what did nib do instead?
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: Terminal and system
+      placeholder: kitty 0.40 on Arch Linux, inside tmux
+    validations:
+      required: true
+  - type: input
+    attributes:
+      label: nib version
+      description: The commit you built, from `git rev-parse --short HEAD`
+  - type: textarea
+    attributes:
+      label: Settings
+      description: Your `config.toml`, if you have one
+      render: toml

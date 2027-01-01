@@ -1,0 +1,59 @@
+/// The system clipboard, through the desktop's own tools: `wl-copy` and `wl-paste` on Wayland,
+/// `xclip` on X11.
+namespace nib
+
+pub enum Pasted { Text { text: str }, Empty, Unavailable }
+
+pub service Clipboard {
+    /// Puts `text` on the clipboard; `false` when there is no tool to do it with.
+    fn write(text: str) -> bool
+    fn read() -> Pasted
+}
+
+pub layer Clipboard.System: Clipboard needs { std.sys.Process, std.sys.Env } {
+    fn write(text: str) -> bool {
+        let .Some(command) = clipboard_tool("wl-copy", [], ["-selection", "clipboard"]) else { return false }
+        // The tool stays behind to serve the text, so it must not hold on to our output.
+        command.stdout = .Null
+        command.stderr = .Null
+        try {
+            let child = std.sys.spawn_stdin(command)?
+            let sent = try child.write_all(text)
+            let exit = child.close_exit()?
+            sent.is_ok() && exit is .Code { code } && code == 0
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+    }
+
+    fn read() -> Pasted {
+        let .Some(command) = clipboard_tool(
+            "wl-paste", ["--no-newline", "--type", "text"], ["-selection", "clipboard", "-o"],
+        ) else { return .Unavailable }
+        try {
+            let text = std.sys.Process.run(command)?.stdout
+            if text.is_empty() { .Empty } else { .Text { text } }
+        } catch {
+            std.sys.IoError { .. } => .Unavailable,
+            std.sys.Nonzero { .. } => .Empty,
+        }
+    }
+}
+
+/// For tests and for terminals without a desktop: nib then keeps its own clipboard.
+pub layer Clipboard.Absent: Clipboard {
+    fn write(_text: str) -> bool { false }
+    fn read() -> Pasted { .Unavailable }
+}
+
+priv fn clipboard_tool(wayland: str, move wayland_args: Vec<str>, move x11_args: Vec<str>) -> Option<std.sys.Command>
+    needs { std.sys.Env }
+{
+    let has_wayland = !(std.sys.Env.var("WAYLAND_DISPLAY") ?? "").is_empty()
+    let has_x11 = !(std.sys.Env.var("DISPLAY") ?? "").is_empty()
+    if !has_wayland && !has_x11 { return .None }
+    let command = std.sys.command(if has_wayland { wayland } else { "xclip" })
+    command.args = if has_wayland { wayland_args } else { x11_args }
+    command.timeout_ns = 3_000_000_000
+    .Some(command)
+}

@@ -1,0 +1,81 @@
+/// Finding text: as typed, as whole words, or with a regular expression.
+namespace nib
+
+/// How to look for a text. By default the case of the letters A to Z does not matter.
+@derive(Copy, Eq, Show)
+pub struct How { pub exact: bool = false, pub word: bool = false, pub regex: bool = false }
+
+/// A match: bytes `from..to`.
+@derive(Copy, Eq, Show)
+pub struct Hit { pub from: u64, pub to: u64 }
+
+pub struct Finder {
+    priv query: str
+    priv how: How
+    priv matcher: Option<regex.Matcher> = .None
+}
+
+/// `None` when the query is not a regular expression although it should be one.
+pub fn Finder.new(query: str, how: How) -> Option<Finder> {
+    if !how.regex {
+        return .Some(Finder { query: if how.exact { query.clone() } else { std.text.ascii_lower_str(query) }, how })
+    }
+    // `^` and `$$` are about lines.
+    let pattern = if how.exact { "(?m)$query" } else { "(?mi)$query" }
+    try {
+        let matcher = regex.Matcher.compile(pattern, regex.CompileOptions { word: how.word })?
+        .Some(Finder { query: query.clone(), how, matcher: .Some(matcher) })
+    } catch {
+        regex.Refused { .. } => .None,
+    }
+}
+
+/// Every match in `text`, in order. Matches do not overlap and are never empty.
+pub fn Finder.all(f: Finder, text: str) -> Vec<Hit> {
+    let found: Vec<Hit> = []
+    if f.query.is_empty() { return found }
+    if f.matcher is .Some(matcher) {
+        let spans = regex.find_all(matcher, text)
+        for i in 0..spans.len() {
+            let span = spans[i]
+            if span.hi > span.lo { found.push(Hit { from: span.lo, to: span.hi }) }
+        }
+        return found
+    }
+    let lower = if f.how.exact { "" } else { std.text.ascii_lower_str(text) }
+    let at: u64 = 0
+    loop {
+        let hit = if f.how.exact { (try text.find_from(f.query, at)).ok() } else { (try lower.find_from(f.query, at)).ok() }
+        let .Some(from) = hit else { break }
+        let to = from + f.query.len()
+        if f.how.word && !stands_alone(text, from, to) {
+            at = std.text.next_grapheme(text, from)
+            continue
+        }
+        found.push(Hit { from, to })
+        at = to
+    }
+    found
+}
+
+/// Whether no letter, digit or `_` touches bytes `from..to` from outside.
+priv fn stands_alone(text: str, from: u64, to: u64) -> bool {
+    let before = from > 0 && is_word_at(text, from) && is_word_at(text, std.text.prev_grapheme(text, from))
+    let after = to < text.len() && is_word_at(text, to) && is_word_at(text, std.text.prev_grapheme(text, to))
+    !before && !after
+}
+
+/// Whether the character that starts at byte `at` belongs in a word.
+pub fn is_word_at(text: str, at: u64) -> bool {
+    let code = std.text.decode_char(text, at).c
+    if code == '_' { return true }
+    let .Some(c) = std.text.Char.check(code) else { return false }
+    std.text.is_alphanumeric(c)
+}
+
+/// What to put in the place of `hit`. With a regular expression `$$1` is its first group.
+pub fn Finder.swap(f: Finder, text: str, hit: Hit, with: str) -> str {
+    let .Some(matcher) = f.matcher else { return with.clone() }
+    let .Some(groups) = matcher.captures_at(text, hit.from) else { return with.clone() }
+    (try regex.expand_template(with, std.bytes.of_str(text), groups).to_str()).ok() ?? with.clone()
+}
