@@ -23,6 +23,7 @@ the shortcuts you already know: Ctrl+S saves, Ctrl+Z undoes, Ctrl+F finds.
 - Find and replace in a file, or find in a whole folder, also by whole word or regular expression
 - Type in several places at once: Ctrl+E selects the next same word
 - See which lines are new, changed or gone since git last had them
+- Change the settings and every shortcut on a page in nib itself
 - Get unsaved text back after a crash, and a question before nib overwrites what another program saved
 
 Code has no colours. Keywords are bold and comments are dimmed, on a dark theme or a light one.

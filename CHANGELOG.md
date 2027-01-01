@@ -10,4 +10,4 @@ The first public version, for Linux:
 - Several cursors, word completion, matching brackets and wrapping between words
 - Git marks beside the line numbers
 - Copies of unsaved text, a warning when a file changed on disk, and saving with sudo
-- A dark and a light theme, and settings for the shortcuts
+- A dark and a light theme, and a page for the settings and shortcuts

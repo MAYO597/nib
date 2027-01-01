@@ -45,7 +45,13 @@ Small decisions that are easy to trip over when you change the code.
 - Completion offers words from the open files: first the nearest in this file, then those in others.
 - `clean_on_save` leaves blanks at line ends in Markdown, where they mean a line break.
 - Piped text has no name. Saving asks for one.
-- Switching the theme with a click lasts until you quit; nib never writes its settings file.
+- Only the settings page writes the settings file. Switching the theme in the bottom bar, like Alt+Z,
+  lasts until you quit.
+- The settings page writes one setting at a time and then goes by what the file says, so edits made there
+  by hand count from then on too. It leaves a file with a mistake alone.
+- On the settings page only commands that leave the text alone work, since the text is out of sight.
+- A new shortcut may not take the keys of another command, or keys that nib needs itself: Delete,
+  Alt with a number, and Alt+A, C, W and R in find.
 - The theme `system` follows the background colour the terminal reports, and is ink without a report.
 - New files get normal permissions. An existing file is written in place when it has several hard
   links or its folder is read-only.

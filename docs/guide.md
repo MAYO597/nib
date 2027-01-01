@@ -114,7 +114,17 @@ does not work, nib comes back with your text and says so.
 
 ## Settings
 
-nib reads `~/.config/nib/config.toml` when it starts. Everything in it is optional:
+Alt+`,` opens the settings, and so does the menu behind the `+`. Click a value, or go there with the arrows
+and change it with Left, Right or Enter. Each change counts right away, except for the mouse setting, which
+waits for the next start. Esc closes the page.
+
+![The settings page](images/settings.png)
+
+To change a shortcut, click it or press Enter on it, and then press the new keys. nib refuses keys that
+already do something else.
+
+The page writes to `~/.config/nib/config.toml` and leaves the comments and other lines there as they are. You
+can also edit that file yourself; nib reads it when it starts. Everything in it is optional:
 
 ```toml
 theme = "ink"        # ink, paper or system
@@ -133,7 +143,8 @@ find = "ctrl+f"
 The other names under `[keys]` are `replace`, `undo`, `redo`, `files`, `cut`, `copy`, `paste`, `duplicate`,
 `delete`, `select_all`, `quit`, `open`, `new`, `save_as`, `go_to`,
 `comment`, `select_next`, `bracket`, `complete`, `split`, `other_side`, `find_in_folder`, `toggle_wrap`, `tree`,
-`rename` and `trash`, which has no key of its own. If a setting is wrong, nib names it in the bottom bar.
+`rename`, `settings` and `trash`, which has no key of its own. If a setting is wrong, nib names it in the
+bottom bar, and the settings page changes nothing until you fix it.
 
 ## Clipboard
 
