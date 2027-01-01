@@ -131,6 +131,23 @@ priv const MOST_SPOTS: u64 = 500
 
 priv fn Memory.spots_file(r: Memory) -> str { std.path.join(r.folder, "positions") }
 
+// The files open last time
+
+priv fn Memory.open_list(r: Memory) -> str { std.path.join(r.folder, "open") }
+
+/// Writes down which files are open: the number of the current one, and then a path on each line.
+pub fn Memory.note_open(r: Memory, list: str) needs { std.sys.Fs } {
+    if (try r.make_folder()).is_ok() { let _ = try std.sys.Fs.write(r.open_list(), std.bytes.of_str(list)) }
+}
+
+/// The paths that were open last time, and which of them was the current one.
+pub fn Memory.last_open(r: Memory) -> (Vec<str>, u64) needs { std.sys.Fs } {
+    let lines = ((try std.sys.Fs.read_text(r.open_list())).ok() ?? "").split("\n")
+    let paths: Vec<str> = []
+    for i in 1..lines.len() { if !lines[i].is_empty() { paths.push(lines[i].clone()) } }
+    (paths, std.num.parse_u64(lines[0]) ?? 0)
+}
+
 /// The lines of the positions file, `KEY LINE CHARACTER`, oldest first.
 priv fn Memory.spot_lines(r: Memory) -> Vec<str> needs { std.sys.Fs } {
     let text = (try std.sys.Fs.read_text(r.spots_file())).ok() ?? ""

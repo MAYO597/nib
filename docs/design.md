@@ -4,8 +4,8 @@ Small decisions that are easy to trip over when you change the code.
 
 - The files panel lists the files opened since nib started, grouped by folder. A file stays there
   after its tab is closed, so a click opens it again.
-- The panel starts hidden in a window narrower than 72 columns, and is never drawn when it would leave
-  less than 20 columns for the text.
+- Unless the settings say otherwise, the panel starts hidden in a window narrower than 72 columns. It is
+  never drawn when it would leave less than 20 columns for the text.
 - The logo is in the bottom left corner, under the files. It makes way when the list needs the room,
   and goes away with the panel.
 - The last open file cannot be closed; quit instead. Closing the current tab shows the first one.
@@ -16,8 +16,9 @@ Small decisions that are easy to trip over when you change the code.
 - Find ignores the case of the letters A to Z. It starts at the first match. Find with text selected
   looks for that text, and closing find after stepping selects the match you were on.
 - A right-click outside the selection moves the cursor there first.
-- Tab inserts spaces, or a tab in a file that indents with tabs. With text selected, even part of a
-  line, it indents the whole lines instead. Shift+Tab without a selection unindents the current line.
+- Tab inserts spaces, or a tab in a file that indents with tabs. The `indent` setting only counts in a file
+  without any indent. With text selected, even part of a line, Tab indents the whole lines instead. Shift+Tab
+  without a selection unindents the current line.
 - A new line gets the indent of the line above, never more. Enter on a line with only an indent leaves
   that line empty.
 - A word is letters, digits and `_`. A run of other marks, such as `--`, counts as its own word.
@@ -37,12 +38,13 @@ Small decisions that are easy to trip over when you change the code.
   code for each path instead of the path.
 - sudo writes the text through a shell, straight into an existing file. A new file belongs to root.
 - Long lines scroll sideways. When they wrap, they break between words, or at the edge in a word that is
-  longer than the window. Alt+Z lasts until you quit.
+  longer than the window. Alt+Z counts for all files and lasts until you quit, or until you change that setting.
 - Copy with several selections joins them with line breaks. Pasting as many lines as there are cursors
   puts one at each.
 - Finding in a folder skips hidden files, `node_modules`, links, files over 5 MB and files that are not
   text. It stops at 500 lines, 20,000 files or 200 MB, and says so. Open files are searched as they are in nib.
-- The tree leaves out hidden files. A name that exists is never overwritten by renaming.
+- The tree and the file list leave out hidden files unless the settings show them. Finding in a folder always
+  skips them. A name that exists is never overwritten by renaming.
 - On macOS and Windows the system moves files to its trash or recycle bin. When Windows cannot do that, it
   asks itself before it deletes for good. There is no sudo on Windows: nib only says it may not write the file.
 - Inside nib paths have `/` between their parts on every system. On Windows you can type `\` as well, and
@@ -50,6 +52,15 @@ Small decisions that are easy to trip over when you change the code.
 - On Linux, on another disk than the trash, nib asks whether to delete for good. It does that only with files and
   empty folders. A deleted file that has unsaved changes stays open.
 - Completion offers words from the open files: first the nearest in this file, then those in others.
+- Code has no colours unless you turn them on, so that text stays the brightest thing on the screen.
+- Saving by itself never asks anything, so it leaves out every file that would need a question: one without a
+  name, one that is gone, and one that another program changed. It does not clean up either, since blanks at
+  the end of a line may be halfway a sentence.
+- The lines kept around the cursor count for the keyboard. A click never scrolls the text.
+- The bar and underline cursors are the terminal's own. It has only one, so with several cursors the others are
+  underlined.
+- The paths of the open files are only written down when nib starts with them. That happens at each change,
+  since a closed terminal window gives no time for it. Closing the last file with a name keeps the list.
 - `clean_on_save` leaves blanks at line ends in Markdown, where they mean a line break.
 - Piped text has no name. Saving asks for one.
 - Only the settings page writes the settings file. Switching the theme in the bottom bar, like Alt+Z,

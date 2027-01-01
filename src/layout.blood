@@ -3,7 +3,13 @@ namespace nib
 
 /// The space text is laid out in. `wrap` breaks long lines at the edge instead of scrolling.
 @derive(Copy, Eq)
-pub struct Frame { pub width: u64, pub height: u64, pub tab: u64 = 4, pub wrap: bool = false }
+pub struct Frame {
+    pub width: u64, pub height: u64, pub tab: u64 = 4, pub wrap: bool = false
+    /// Text without any indent yet gets tabs instead of spaces.
+    pub tabs: bool = false
+    /// How many rows stay in sight above and below the cursor.
+    pub margin: u64 = 0
+}
 
 /// One character as drawn: bytes `start..end`, on screen row `row` of its line, at column `col`.
 @derive(Copy)
@@ -169,12 +175,20 @@ pub fn Buffer.keep_in_range(mut b: Buffer, frame: Frame) {
 
 pub fn Row.is_before(a: Row, b: Row) -> bool { a.line < b.line || (a.line == b.line && a.sub < b.sub) }
 
-/// Scrolls just enough to show bytes `from..to`, which are on one line.
+/// Scrolls just enough to show bytes `from..to`, which are on one line, with the margin around it.
 pub fn Buffer.reveal(mut b: Buffer, from: u64, to: u64, frame: Frame) {
     let (row, col) = b.place_of(from, frame)
-    let highest = b.row_up(row, std.num.max<u64>(frame.height, 1) - 1, frame)
-    if row.is_before(b.top) { b.top = row }
+    let room = std.num.max<u64>(frame.height, 1) - 1
+    let margin = std.num.min<u64>(frame.margin, room / 2)
+    let highest = b.row_up(row, room - margin, frame)
+    let lowest = b.row_up(row, margin, frame)
+    if lowest.is_before(b.top) { b.top = lowest }
     if b.top.is_before(highest) { b.top = highest }
+    if margin > 0 {
+        // There is nothing below the last line to keep in sight.
+        let last = b.last_top(frame)
+        if last.is_before(b.top) { b.top = last }
+    }
     if frame.wrap { return }
     let (_, end) = b.place_of(to, frame)
     let edge = std.num.max<u64>(end, col + 1)

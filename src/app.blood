@@ -1,9 +1,6 @@
 /// The state of nib, where the parts of the screen are, and the commands.
 namespace nib
 
-@derive(Copy, Eq, Show)
-pub enum Theme { Ink, Paper }
-
 pub struct App {
     pub config: Config
     pub theme: Theme
@@ -14,6 +11,10 @@ pub struct App {
     pub settings: Settings = Settings {}
     /// The settings file, or `""` without a home folder.
     pub config_path: str = ""
+    /// Alt+Z turned wrapping on or off for all files until nib quits.
+    pub wrap_now: Option<bool> = .None
+    /// The terminal window does not have the keyboard.
+    pub away: bool = false
     pub cols: u64
     pub rows: u64
     pub buffers: Vec<Buffer>
@@ -82,6 +83,8 @@ pub struct App {
     priv copy_due: u64 = 0
     priv copy_failed: bool = false
     priv found: Vec<Found> = []
+    /// The list of open files as it was last written down.
+    priv noted: str = ""
     /// The clickable parts of the last drawn screen; a later one is on top.
     pub zones: Vec<Zone> = []
     priv clip: str = ""
@@ -98,7 +101,8 @@ pub fn App.new(move config: Config, move files: Vec<Buffer>, cols: u64, rows: u6
         listed.push(Listed { path: b.path.clone(), name: b.name.clone(), folder: b.folder.clone() })
     }
     let message = config.problem.clone()
-    let app = App { config, theme: .Ink, cols, rows, buffers: files, listed, panel: has_room_for_panel(cols), message }
+    let app = App { config, theme: .Ink, cols, rows, buffers: files, listed, panel: false, message }
+    app.panel = app.starts_with_panel()
     app.follow_theme()
     app
 }
@@ -106,15 +110,33 @@ pub fn App.new(move config: Config, move files: Vec<Buffer>, cols: u64, rows: u6
 /// Goes by the theme in the settings, unless the user clicked on another one.
 pub fn App.follow_theme(mut app: App) {
     if app.flipped { return }
-    app.theme = match app.config.theme {
-        .Ink => .Ink,
-        .Paper => .Paper,
-        .System => if app.light { .Paper } else { .Ink },
+    app.theme = match app.config.value(.Theme) {
+        "system" => if app.light { .Paper } else { .Ink },
+        name => Theme.named(name) ?? .Ink,
     }
 }
 
-/// The files panel starts hidden in a narrow window.
-pub fn has_room_for_panel(cols: u64) -> bool { cols > 71 }
+/// The theme the button in the bottom bar goes to: paper, or back to the dark one from the settings.
+pub fn App.other_theme(app: App) -> Theme {
+    if !(app.theme is .Paper) { return .Paper }
+    let chosen = Theme.named(app.config.value(.Theme)) ?? .Ink
+    if chosen is .Paper { .Ink } else { chosen }
+}
+
+/// Whether the files panel is there at the start. By itself it stays away from a narrow window.
+pub fn App.starts_with_panel(app: App) -> bool {
+    match app.config.value(.Panel) {
+        "open" => true,
+        "closed" => false,
+        _ => app.cols > 71,
+    }
+}
+
+/// How tab `tab` is shown and edited.
+pub fn App.style(app: App, tab: u64) -> Style {
+    let style = app.config.style(app.buffers[tab].name)
+    Style { wrap: app.wrap_now ?? style.wrap, ..style }
+}
 
 /// The file the keys go to. Changes go to `app.buffers[app.current]`, as Blood only lends for reading.
 pub fn App.file(app: App) -> view Buffer from { app } { app.buffers[app.current] }
@@ -123,41 +145,47 @@ pub fn less(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
 
 // Places on the screen
 
-/// Where the parts of the screen are. The panel is `side` wide, the line numbers start at `x`, and the
-/// text at `text_x` and row 2.
+/// Where the parts of the screen are. What is beside the files panel goes from column `left` up to
+/// `right`. The line numbers start at `x`, and the text at `text_x` and row 2.
 @derive(Copy)
-pub struct Places { pub side: u64, pub x: u64, pub numbers: u64, pub text_x: u64, pub text_width: u64, pub height: u64 }
+pub struct Places { pub left: u64, pub right: u64, pub x: u64, pub numbers: u64, pub text_x: u64, pub text_width: u64, pub height: u64 }
 
-pub const PANEL_WIDTH: u64 = 21
 pub const TEXT_Y: u64 = 2
 
 pub fn App.places(app: App) -> Places { app.places_of(app.current) }
 
 /// The places of tab `tab`, which is the current one or the one on the other side.
 pub fn App.places_of(app: App, tab: u64) -> Places {
-    let side = app.side()
-    let x = side
-    let end = less(app.cols, 4)
+    let (left, right) = app.beside_panel()
+    let x = left
+    let end = less(right, 4)
     if app.divider() is .Some(middle) {
         if (tab == app.current) == app.right { x = middle + 1 } else { end = middle - 1 }
     }
     let lines = app.buffers[tab].line_count()
-    let numbers: u64 = if app.config.line_numbers { std.num.max<u64>("$lines".len(), 4) } else { 0 }
+    let numbers: u64 = if app.style(tab).line_numbers { std.num.max<u64>("$lines".len(), 4) } else { 0 }
     let text_x = x + numbers + 2
     Places {
-        side, x, numbers, text_x,
+        left, right, x, numbers, text_x,
         text_width: std.num.max<u64>(less(end, text_x), 1),
         height: std.num.max<u64>(less(app.rows, TEXT_Y + 2 + app.strip()), 1),
     }
 }
 
-priv fn App.side(app: App) -> u64 { if app.shows_panel() { PANEL_WIDTH } else { 0 } }
+pub fn App.panel_width(app: App) -> u64 { app.config.number(.PanelWidth) }
+pub fn App.panel_on_right(app: App) -> bool { app.config.value(.PanelSide) == "right" }
+
+/// The columns the files panel leaves for the rest: the first one, and the one after the last.
+priv fn App.beside_panel(app: App) -> (u64, u64) {
+    if !app.shows_panel() { return (0, app.cols) }
+    if app.panel_on_right() { (0, app.cols - app.panel_width()) } else { (app.panel_width(), app.cols) }
+}
 
 /// The column of the line between the two sides, when both are in sight.
 pub fn App.divider(app: App) -> Option<u64> {
-    let side = app.side()
-    let width = less(app.cols, side + 4)
-    if app.other.is_none() || width < 2 * LEAST_SIDE { .None } else { .Some(side + (width - 1) / 2) }
+    let (left, right) = app.beside_panel()
+    let width = less(right, left + 4)
+    if app.other.is_none() || width < 2 * LEAST_SIDE { .None } else { .Some(left + (width - 1) / 2) }
 }
 
 /// A side of a split view is at least this wide.
@@ -177,7 +205,7 @@ pub fn App.strip(app: App) -> u64 {
 pub fn App.bottom(app: App) -> u64 { TEXT_Y + app.places().height }
 
 /// The files panel gives way when it would leave under 20 columns for the text.
-pub fn App.shows_panel(app: App) -> bool { app.panel && app.cols >= PANEL_WIDTH + 20 && !app.picking_first() }
+pub fn App.shows_panel(app: App) -> bool { app.panel && app.cols >= app.panel_width() + 20 && !app.picking_first() }
 
 /// Nothing is open yet and the user is picking a file, so the list gets all the room.
 pub fn App.picking_first(app: App) -> bool { app.wants == .Some(.Open) && app.file().is_unused() }
@@ -186,7 +214,9 @@ pub fn App.frame(app: App) -> Frame { app.frame_of(app.current) }
 
 pub fn App.frame_of(app: App, tab: u64) -> Frame {
     let p = app.places_of(tab)
-    Frame { width: p.text_width, height: p.height, tab: app.config.tab, wrap: app.config.wrap }
+    let style = app.style(tab)
+    let margin = app.config.number(.CursorMargin)
+    Frame { width: p.text_width, height: p.height, tab: style.tab, wrap: style.wrap, tabs: style.indent_tabs, margin }
 }
 
 pub fn App.follow_cursor(mut app: App) {
@@ -270,8 +300,9 @@ pub fn App.run(mut app: App, command: Command) needs { std.sys.Fs, Clipboard } {
             app.message = "No bracket pair here"
         },
         .Wrap => {
-            app.config.wrap = !app.config.wrap
-            app.message = if app.config.wrap { "Long lines wrap" } else { "Long lines scroll" }
+            let wrap = !app.style(app.current).wrap
+            app.wrap_now = .Some(wrap)
+            app.message = if wrap { "Long lines wrap" } else { "Long lines scroll" }
             app.follow_cursor()
         },
         .Tree => if app.tree && app.panel {
@@ -309,7 +340,7 @@ priv fn App.copy_out(mut app: App) needs { Clipboard } {
     app.clip = text
 }
 
-priv fn App.paste_clipboard(mut app: App) needs { std.sys.Fs, Clipboard } {
+pub fn App.paste_clipboard(mut app: App) needs { std.sys.Fs, Clipboard } {
     let text = match Clipboard.read() {
         .Text { text } => text,
         .Empty => "",

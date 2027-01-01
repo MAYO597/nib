@@ -68,8 +68,8 @@ pub fn App.key(mut app: App, code: u32, mods: u8) needs { std.sys.Fs, Clipboard 
 
 /// Esc undoes one thing at a time: the settings page, the extra cursors, then a prompt, then find.
 priv fn App.step_back(mut app: App) {
-    if app.settings.taking {
-        app.settings.taking = false
+    if !(app.settings.taking is .Nothing) {
+        app.settings.taking = .Nothing
     } else if app.settings.open {
         app.settings.open = false
     } else if !app.file().others.is_empty() {
@@ -130,7 +130,7 @@ priv fn App.key_text(mut app: App, code: u32, mods: u8, typed: bool) {
     let extend = (mods & terminal.MOD_SHIFT) != 0
     let ctrl = (mods & terminal.MOD_CTRL) != 0
     let alt = (mods & terminal.MOD_ALT) != 0
-    let pairs = app.config.auto_close
+    let pairs = app.style(app.current).auto_close
     let frame = app.frame()
     let b = app.current
     let page = std.num.max<u64>(frame.height, 2) - 1
@@ -193,6 +193,7 @@ pub fn App.edit(mut app: App, change: (mut Buffer) -> ()) {
 /// Pasted text from the terminal itself.
 pub fn App.paste(mut app: App, text: str) needs { std.sys.Fs } {
     let _ = app.put_off_restore()
+    if app.settings.taking is .Color { return app.settings.typed.insert(first_line(text)) }
     if app.asking.is_some() || app.settings.open { return }
     app.calm_down()
     app.menu = .None

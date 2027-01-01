@@ -46,6 +46,9 @@ pub struct Buffer {
     pub stale: bool = false
     /// The revision of the text in the recovery copy, when there is one.
     pub copied: Option<u64> = .None
+    /// The revision nib last tried to save by itself, and since when the text is at which one.
+    pub tried: Option<u64> = .None
+    pub resting: Option<(u64, u64)> = .None
     /// The text git has of the file, to mark what changed since.
     priv base: Option<str> = .None
     /// Whether git was asked for it.
@@ -234,14 +237,16 @@ pub fn Buffer.new_line(mut b: Buffer) {
 
 pub fn is_blank(byte: u8) -> bool { byte == ' ' || byte == '\t' }
 
-priv fn Buffer.uses_tabs(b: Buffer) -> bool {
+/// Whether an indent in this text is a tab. Text without any indent yet goes by the settings.
+priv fn Buffer.uses_tabs(b: Buffer, frame: Frame) -> bool {
     let text = b.doc.text()
-    text.starts_with("\t") || text.contains("\n\t")
+    if text.starts_with("\t") || text.contains("\n\t") { return true }
+    frame.tabs && !text.starts_with("  ") && !text.contains("\n  ")
 }
 
-/// Inserts a tab in a file that indents with tabs, else spaces up to the next tab stop.
+/// Inserts a tab in text that indents with tabs, else spaces up to the next tab stop.
 pub fn Buffer.indent(mut b: Buffer, frame: Frame) {
-    if b.uses_tabs() {
+    if b.uses_tabs(frame) {
         b.insert("\t", .Typing)
         return
     }
@@ -265,7 +270,7 @@ priv fn Buffer.touched(b: Buffer) -> (u64, u64) {
 /// Moves the lines the selection touches one tab stop to the right. Empty lines stay empty.
 pub fn Buffer.indent_lines(mut b: Buffer, frame: Frame) {
     let unit = ""
-    if b.uses_tabs() { unit.push("\t") } else { for _ in 0..frame.tab { unit.push(" ") } }
+    if b.uses_tabs(frame) { unit.push("\t") } else { for _ in 0..frame.tab { unit.push(" ") } }
     let (first, last) = b.touched()
     let patches: Vec<Patch> = []
     for line in first..=last {

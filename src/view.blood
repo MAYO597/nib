@@ -1,32 +1,6 @@
 /// Draws nib on a grid of cells. Each clickable part leaves a `Zone` behind.
 namespace nib
 
-@derive(Copy)
-pub struct Palette {
-    pub back: terminal.Color, pub ink: terminal.Color, pub dim: terminal.Color
-    pub line: terminal.Color, pub hover: terminal.Color, pub hit: terminal.Color
-    pub empty: terminal.Color, pub red: terminal.Color, pub amber: terminal.Color
-    /// Dimmed text on a solid block, such as the key on the menu row under the pointer.
-    pub on_dim: terminal.Color
-}
-
-pub fn Theme.palette(t: Theme) -> Palette {
-    match t {
-        .Ink => Palette {
-            back: terminal.hex_color(0x1F1E1B), ink: terminal.hex_color(0xEDE8DC), dim: terminal.hex_color(0xA8A194),
-            line: terminal.hex_color(0x383632), hover: terminal.hex_color(0x2D2C28), hit: terminal.hex_color(0x484642),
-            empty: terminal.hex_color(0x3C3A36), red: terminal.hex_color(0xF07A66), amber: terminal.hex_color(0xE2A63C),
-            on_dim: terminal.hex_color(0x595751),
-        },
-        .Paper => Palette {
-            back: terminal.hex_color(0xF8F5EC), ink: terminal.hex_color(0x34322D), dim: terminal.hex_color(0x5F5A50),
-            line: terminal.hex_color(0xE0DED5), hover: terminal.hex_color(0xEAE7DF), hit: terminal.hex_color(0xD5D2CA),
-            empty: terminal.hex_color(0xDEDCD3), red: terminal.hex_color(0xB23A2A), amber: terminal.hex_color(0x9C5B07),
-            on_dim: terminal.hex_color(0xCDCAC2),
-        },
-    }
-}
-
 priv const MENU_WIDTH: u64 = 27
 priv const LIST_WIDTH: u64 = 44
 priv const WORDS_SHOWN: u64 = 8
@@ -85,7 +59,7 @@ pub fn App.draw(mut app: App, mut g: terminal.Grid) {
     app.buffers[app.current].keep_in_range(frame)
     app.zones.clear()
     terminal.hide_cursor(mut g)
-    let c = app.theme.palette()
+    let c = app.config.palette(app.theme)
     for y in 0..g.rows { fill(mut g, 0, y, g.cols, pen(c.ink, c.back)) }
 
     app.caret_cell = .None
@@ -98,6 +72,7 @@ pub fn App.draw(mut app: App, mut g: terminal.Grid) {
         }
         app.draw_text(mut g, c, app.current)
         app.draw_segments(mut g, c)
+        if app.shows_caret() && app.caret_cell is .Some((x, y)) { terminal.set_cursor(mut g, x, y, true) }
     }
     app.draw_tabs(mut g, c)
     if app.shows_panel() { app.draw_panel(mut g, c) }
@@ -185,7 +160,7 @@ priv fn App.draw_rules(mut app: App, mut g: terminal.Grid, c: Palette) {
         if app.strip() > 0 { put(mut g, x, bottom + app.strip(), 1, "─", style) }
     }
     let lines: Vec<u64> = []
-    if app.shows_panel() { lines.push(PANEL_WIDTH - 1) }
+    if app.shows_panel() { lines.push(if app.panel_on_right() { app.places().right } else { app.places().left - 1 }) }
     if !app.settings.open && app.divider() is .Some(x) { lines.push(x) }
     for x in lines {
         put(mut g, x, 1, 1, "┬", style)
@@ -244,12 +219,13 @@ pub fn fit_folder(folder: str, width: u64) -> str {
 priv fn App.draw_panel(mut app: App, mut g: terminal.Grid, c: Palette) {
     let rows = app.panel_rows()
     let height = app.places().height
-    let inner = PANEL_WIDTH - 1
+    let inner = app.panel_width() - 1
+    let left = if app.panel_on_right() { app.places().right + 1 } else { 0 }
     app.panel_top = std.num.min<u64>(app.panel_top, less(rows.len(), height))
-    for y in TEXT_Y..TEXT_Y + height { fill(mut g, 0, y, inner, pen(c.ink, c.back)) }
+    for y in TEXT_Y..TEXT_Y + height { fill(mut g, left, y, inner, pen(c.ink, c.back)) }
     for i in app.panel_top..std.num.min<u64>(rows.len(), app.panel_top + height) {
         let y = TEXT_Y + i - app.panel_top
-        let back = app.back_at(c, 0, y, inner)
+        let back = app.back_at(c, left, y, inner)
         let (x, text, style, action): (u64, str, terminal.Style, Action) = match rows[i] {
             .Blank => continue,
             .Folder { index } => (2, fit_folder(app.listed[index].folder, inner - 3), pen(c.dim, back), .Folder { index }),
@@ -266,15 +242,15 @@ priv fn App.draw_panel(mut app: App, mut g: terminal.Grid, c: Palette) {
                 (3, app.listed[index].name.clone(), name_style(c, back, open), .File { index })
             },
         }
-        fill(mut g, 0, y, inner, style)
-        let _ = terminal.put_str_fit(mut g, x, y, inner - x - 1, printable(text), style, ui.tokens.Cut.Right)
+        fill(mut g, left, y, inner, style)
+        let _ = terminal.put_str_fit(mut g, left + x, y, inner - x - 1, printable(text), style, ui.tokens.Cut.Right)
         if rows[i] is .Node { index } && app.nodes[index].folder {
-            put(mut g, x - 2, y, 1, if app.nodes[index].unfolded { "▾" } else { "▸" }, pen(c.dim, back))
+            put(mut g, left + x - 2, y, 1, if app.nodes[index].unfolded { "▾" } else { "▸" }, pen(c.dim, back))
         }
-        app.zones.push(Zone { x: 0, y, width: inner, action })
+        app.zones.push(Zone { x: left, y, width: inner, action })
     }
     // The list of a prompt would cover half of it.
-    if app.wants.is_none() || app.wants == .Some(.Line) || app.wants == .Some(.Rename) { app.draw_logo(mut g, c, rows.len()) }
+    if app.wants.is_none() || app.wants == .Some(.Line) || app.wants == .Some(.Rename) { app.draw_logo(mut g, c, left, rows.len()) }
 }
 
 // Logo
@@ -297,13 +273,14 @@ priv fn logo() -> Vec<str> {
     ]
 }
 
-/// Puts the logo in the bottom left corner, when the list of `listed` rows leaves room for it.
-priv fn App.draw_logo(app: App, mut g: terminal.Grid, c: Palette, listed: u64) {
+/// Puts the logo at the bottom of the panel, which starts at column `left`, when the list of `listed`
+/// rows leaves room for it.
+priv fn App.draw_logo(app: App, mut g: terminal.Grid, c: Palette, left: u64, listed: u64) {
     let rows = logo()
     let height = app.places().height
     // An empty row above and below.
     if listed + rows.len() + 2 > height { return }
-    let x = (PANEL_WIDTH - 1 - LOGO_WIDTH) / 2
+    let x = left + (app.panel_width() - 1 - LOGO_WIDTH) / 2
     let y = TEXT_Y + height - rows.len() - 1
     for i in 0..rows.len() {
         let col = x
@@ -324,9 +301,13 @@ priv fn App.draw_logo(app: App, mut g: terminal.Grid, c: Palette, listed: u64) {
 
 /// What decides how the text of a tab looks, apart from the text itself.
 priv struct Look {
-    tab: u64, places: Places, frame: Frame
+    tab: u64, places: Places, frame: Frame, style: Style
     /// The cursor is in this tab, and not in a field.
     active: bool, cursor: bool
+    /// The terminal draws the main cursor, so the others are underlined.
+    thin: bool
+    /// Code is in colour.
+    colored: bool
     sels: Vec<Sel>
     /// The brackets that belong together.
     pair: Option<(u64, u64)>
@@ -338,7 +319,8 @@ priv fn App.draw_text(mut app: App, mut g: terminal.Grid, c: Palette, b: u64) {
     let active = b == app.current
     let solid = pen(c.back, c.ink)
     let look = Look {
-        tab: b, places: app.places_of(b), frame: app.frame_of(b), active, cursor: active && app.focus is .Text,
+        tab: b, places: app.places_of(b), frame: app.frame_of(b), style: app.style(b), active,
+        cursor: active && app.focus is .Text, thin: app.uses_terminal_caret(), colored: app.config.is_on(.CodeColors),
         sels: app.buffers[b].selections().0,
         pair: if active && !app.buffers[b].has_selection() { app.buffers[b].bracket_pair() } else { .None },
         solid, selected: if active { solid } else { pen(c.ink, c.hit) },
@@ -350,19 +332,54 @@ priv fn App.draw_text(mut app: App, mut g: terminal.Grid, c: Palette, b: u64) {
         y += app.draw_line(mut g, c, look, row, y)
         row = Row { line: row.line + 1, sub: 0 }
     }
+    for i in y..look.places.height { app.draw_ruler(mut g, c, look, i) }
+}
+
+/// The line of the ruler at row `y` of the text, which the text covers where it is longer.
+priv fn App.draw_ruler(app: App, mut g: terminal.Grid, c: Palette, look: Look, y: u64) {
+    let p = look.places
+    let left = app.buffers[look.tab].left
+    let at = look.style.ruler
+    if at == 0 || at < left || at - left >= p.text_width || y >= p.height { return }
+    put(mut g, p.text_x + at - left, TEXT_Y + y, 1, "▏", pen(c.line, c.back))
+}
+
+/// Whether the terminal's own cursor shows where the text goes, because the settings ask for a shape or a
+/// blink that a drawn cell cannot have.
+priv fn App.uses_terminal_caret(app: App) -> bool { app.config.value(.Cursor) != "block" || app.config.is_on(.CursorBlink) }
+
+/// Whether that cursor is in sight now. Later ones, such as that of a prompt, take its place.
+priv fn App.shows_caret(app: App) -> bool { app.uses_terminal_caret() && app.focus is .Text && app.menu.is_none() }
+
+/// The shape of the terminal's cursor: a bar in fields, and as the settings say in the text.
+pub fn App.caret_shape(app: App) -> terminal.CursorShape {
+    if app.wants.is_some() || !(app.focus is .Text) || app.settings.open { return .Bar }
+    let blink = app.config.is_on(.CursorBlink)
+    match app.config.value(.Cursor) {
+        "bar" => if blink { .BarBlink } else { .Bar },
+        "underline" => if blink { .UnderlineBlink } else { .Underline },
+        _ => if blink { .BlockBlink } else { .Block },
+    }
 }
 
 /// Draws the line of `row` from that row on, at row `y` of the text. Returns how many rows it takes.
-priv fn App.draw_line(mut app: App, mut g: terminal.Grid, c: Palette, look: Look, row: Row, y: u64) -> u64 {
+priv fn App.draw_line(mut app: App, mut g: terminal.Grid, colors: Palette, look: Look, row: Row, y: u64) -> u64 {
     let b = look.tab
     let glyphs: Vec<Glyph> = []
     let spans: Vec<Span> = []
     let rows = app.buffers[b].layout(row.line, look.frame, mut glyphs) - row.sub
     app.buffers[b].paint(row.line, mut spans)
-    app.draw_margin(mut g, c, look, row, y, rows)
     let start = app.buffers[b].line_start(row.line)
     let end = app.buffers[b].line_end(row.line)
     let caret = app.buffers[b].caret
+    let here = look.active && caret >= start && caret <= end && app.config.is_on(.CurrentLine)
+    let c = if here { Palette { back: colors.hover, ..colors } } else { colors }
+    for i in y..std.num.min<u64>(y + rows, look.places.height) {
+        let p = look.places
+        if here { fill(mut g, p.x, TEXT_Y + i, p.text_x + p.text_width - p.x, pen(c.ink, c.back)) }
+        app.draw_ruler(mut g, c, look, i)
+    }
+    app.draw_margin(mut g, c, look, row, y, rows)
     let finding = look.active && !(app.find_rows is .Closed)
     let hit = if finding { first_hit(app.search.hits, start) } else { app.search.hits.len() }
     let near: Vec<Sel> = []
@@ -377,10 +394,11 @@ priv fn App.draw_line(mut app: App, mut g: terminal.Grid, c: Palette, look: Look
         while hit < app.search.hits.len() && app.search.hits[hit].to <= glyph.start { hit += 1 }
         let style = pen(if glyph.shape is .Dot { c.dim } else { c.ink }, c.back)
         if span < spans.len() && start + spans[span].start <= glyph.start {
+            let ink = if look.colored { spans[span].hue.color(c) } else { c.ink }
             style = match spans[span].weight {
-                .Bold => bold(c.ink, c.back),
+                .Bold => bold(ink, c.back),
                 .Dim => pen(c.dim, c.back),
-                .Plain => style,
+                .Plain => if glyph.shape is .Dot { style } else { pen(ink, c.back) },
             }
         }
         if hit < app.search.hits.len() && app.search.hits[hit].from < glyph.end {
@@ -389,10 +407,10 @@ priv fn App.draw_line(mut app: App, mut g: terminal.Grid, c: Palette, look: Look
         if look.pair is .Some((one, two)) && (glyph.start == one || glyph.start == two) { style = pen(c.ink, c.hit) }
         style = app.selected_style(c, look, near, glyph, start) ?? style
         if look.active && glyph.start == caret { app.note_caret(look.places, glyph.row, glyph.col, y, row.sub) }
-        app.draw_glyph(mut g, b, look.places, glyph, y, row.sub, style)
+        app.draw_glyph(mut g, c, look, glyph, y, row.sub, style)
     }
     if app.selected_style(c, look, near, after, start) is .Some(style) {
-        app.draw_glyph(mut g, b, look.places, after, y, row.sub, style)
+        app.draw_glyph(mut g, c, look, after, y, row.sub, style)
     }
     if look.active && caret == end { app.note_caret(look.places, after.row, after.col, y, row.sub) }
     rows
@@ -407,7 +425,12 @@ priv fn App.selected_style(app: App, c: Palette, look: Look, near: Vec<Sel>, gly
         // Past the last character only the end of an empty line is shown as selected.
         let covered = if is_end { s.end() > glyph.start && std.num.max<u64>(s.start(), start) == glyph.start } else { glyph.start >= s.start() && glyph.start < s.end() }
         if s.anchor != s.caret && covered { style = .Some(look.selected) }
-        if look.cursor && s.anchor == s.caret && glyph.start == s.caret { style = .Some(look.solid) }
+        if !look.cursor || s.anchor != s.caret || glyph.start != s.caret { continue }
+        if !look.thin {
+            style = .Some(look.solid)
+        } else if s.caret != app.file().caret {
+            style = .Some(terminal.style_full(c.ink, c.back, terminal.ATTR_UNDERLINE))
+        }
     }
     if look.active && app.drag == (Drag.Text { to: .Some(glyph.start) }) { style = .Some(pen(c.back, c.amber)) }
     style
@@ -440,8 +463,9 @@ priv fn App.note_caret(mut app: App, p: Places, row: u64, col: u64, y: u64, sub:
     app.caret_cell = .Some((p.text_x + less(col, app.file().left), TEXT_Y + y + row - sub))
 }
 
-/// Draws `glyph` of a line of tab `b` whose row `sub` is at row `y` of the text.
-priv fn App.draw_glyph(app: App, mut g: terminal.Grid, b: u64, p: Places, glyph: Glyph, y: u64, sub: u64, style: terminal.Style) {
+/// Draws `glyph` of a line whose row `sub` is at row `y` of the text.
+priv fn App.draw_glyph(app: App, mut g: terminal.Grid, c: Palette, look: Look, glyph: Glyph, y: u64, sub: u64, style: terminal.Style) {
+    let (b, p) = (look.tab, look.places)
     if glyph.row < sub || y + glyph.row - sub >= p.height { return }
     let left = app.buffers[b].left
     if glyph.col + glyph.width <= left { return }
@@ -453,11 +477,23 @@ priv fn App.draw_glyph(app: App, mut g: terminal.Grid, b: u64, p: Places, glyph:
     if glyph.shape is .Tab || cut {
         let visible = glyph.width - less(left, glyph.col)
         fill(mut g, x, row, std.num.min<u64>(visible, edge - x), style)
+        // The end of a line looks like a tab too, but is no character.
+        if look.style.show_blanks && glyph.shape is .Tab && glyph.start < glyph.end && glyph.col >= left {
+            put(mut g, x, row, 1, "→", faint(c, style))
+        }
     } else if glyph.shape is .Dot {
         put(mut g, x, row, 1, "·", style)
+    } else if look.style.show_blanks && glyph.end == glyph.start + 1 && app.buffers[b].text().byte(glyph.start) == ' ' {
+        put(mut g, x, row, 1, "·", faint(c, style))
     } else if x + glyph.width <= g.cols && row < g.rows {
         terminal.put_grapheme(mut g, x, row, app.buffers[b].text()[glyph.start..glyph.end], style)
     }
+}
+
+/// The mark of a space or a tab that is otherwise drawn in `style`.
+priv fn faint(c: Palette, style: terminal.Style) -> terminal.Style {
+    let ink = if style.bg == c.ink { c.on_dim } else if style.bg == c.back { halfway(c.dim, c.back) } else { c.dim }
+    terminal.style_full(ink, style.bg, style.attr)
 }
 
 // Position bar
@@ -473,7 +509,7 @@ priv fn App.draw_segments(mut app: App, mut g: terminal.Grid, c: Palette) {
     let at_end = !last.is_before(app.buffers[b].row_down(last, 1, frame))
     let filled = if at_end { count } else { (2 * count * (last.line + 1) + lines) / (2 * lines) }
     filled = std.num.clamp<u64>(filled, 1, count)
-    let x = less(app.cols, 3)
+    let x = less(app.places().right, 3)
     for i in 0..count {
         put(mut g, x, TEXT_Y + i, 1, "▇", pen(if i < filled { c.ink } else { c.empty }, c.back))
         app.zones.push(Zone { x: less(x, 1), y: TEXT_Y + i, width: 3, action: .Segment { index: i } })
@@ -647,6 +683,21 @@ priv fn App.draw_words(mut app: App, mut g: terminal.Grid, c: Palette) {
 
 // Bottom bar
 
+/// The buttons the settings want there: label, key and what a click does.
+priv fn App.bar_buttons(app: App) -> Vec<(str, str, Action)> {
+    let buttons: Vec<(str, str, Action)> = []
+    for spec in app.config.specs {
+        if !(spec.setting is .Button) || spec.value != "true" { continue }
+        // All but the theme are called what their shortcut is called.
+        if app.config.named(spec.label) is .Some(command) {
+            buttons.push((spec.label.clone(), app.config.hint(command), .Run { command }))
+        } else {
+            buttons.push((app.other_theme().name(), "", .FlipTheme))
+        }
+    }
+    buttons
+}
+
 priv fn App.draw_bar(mut app: App, mut g: terminal.Grid, c: Palette) {
     let y = app.bottom() + 1 + app.strip()
     let (line, character) = app.file().position()
@@ -664,15 +715,7 @@ priv fn App.draw_bar(mut app: App, mut g: terminal.Grid, c: Palette) {
     let limit = if text.is_empty() { spot_x } else { text_x }
 
     let x: u64 = 1
-    let other = if app.theme is .Ink { "paper" } else { "ink" }
-    let buttons: [(str, str, Action); 5] = [
-        ("save", app.config.hint(.Save), .Run { command: .Save }),
-        ("find", app.config.hint(.Find), .Run { command: .Find }),
-        ("undo", app.config.hint(.Undo), .Run { command: .Undo }),
-        ("files", app.config.hint(.Files), .Run { command: .Files }),
-        (other, "", .FlipTheme),
-    ]
-    for (label, key, action) in buttons {
+    for (label, key, action) in app.bar_buttons() {
         // In a narrow window the message and the position come first.
         if x + button_width(label, key) > limit { break }
         x += app.button(mut g, c, x, y, label, key, action) + 1

@@ -1,0 +1,300 @@
+/// How the settings change what nib shows and does.
+namespace nib
+
+/// One file called `a.blood` in a window of 80 by 12, without the files panel.
+priv fn small(text: str) -> App {
+    let app = App.new(Config.standard(), [Buffer.new("/h/a.blood", "a.blood", "~", text)], 80, 12)
+    app.panel = false
+    app
+}
+
+test "the current line and the ruler" {
+    let app = small("one\ntwo\n")
+    app.config.put(.CurrentLine, "true")
+    app.config.put(.Ruler, "10")
+    app.buffers[0].move_to(5, false)
+    let g = drawn(mut app)
+    let c = app.theme.palette()
+    let x = app.places().text_x
+    assert style_at(g, x + 1, 2).bg == c.back
+    for at in [x - 2, x, x + 5, x + 10, x + 40] { assert style_at(g, at, 3).bg == c.hover }
+    assert style_at(g, x + 1, 3).bg == c.ink
+    // Also below the text.
+    for y in [2u64, 3, 4, 7, 9] {
+        assert terminal.cell_text(g, x + 10, y) == "▏"
+        assert style_at(g, x + 10, y).fg == c.line
+    }
+    assert terminal.cell_text(g, x + 10, 10) == "─"
+    // It scrolls along.
+    app.buffers[0].left = 4
+    assert terminal.cell_text(drawn(mut app), x + 6, 7) == "▏"
+}
+
+test "spaces and tabs" {
+    let app = small("a b\tc\n")
+    app.buffers[0].move_to(6, false)
+    let x = app.places().text_x
+    assert screen_row(drawn(mut app), 2).contains("a b c")
+    app.config.put(.ShowBlanks, "true")
+    let g = drawn(mut app)
+    assert terminal.cell_text(g, x + 1, 2) == "·" && terminal.cell_text(g, x + 3, 2) == "→"
+    assert terminal.cell_text(g, x + 5, 2) == " "
+    app.buffers[0].select(0, 4)
+    let h = drawn(mut app)
+    assert style_at(h, x + 1, 2).bg == app.theme.palette().ink
+    assert style_at(h, x + 1, 2).fg == app.theme.palette().on_dim
+}
+
+test "the cursor of the terminal" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = small("one\none\n")
+        let x = app.places().text_x
+        assert app.caret_shape() is .Block
+        assert style_at(drawn(mut app), x, 2).bg == app.theme.palette().ink
+        app.config.put(.Cursor, "bar")
+        app.config.put(.CursorBlink, "true")
+        assert app.caret_shape() is .BarBlink
+        let g = drawn(mut app)
+        assert style_at(g, x, 2).bg == app.theme.palette().back
+        assert g.cursor_visible && g.cursor_col == x && g.cursor_row == 2
+        // The other cursors are underlined.
+        press_ctrl(mut app, 'e')
+        press_ctrl(mut app, 'e')
+        app.key(terminal.KEY_LEFT, 0)
+        let h = drawn(mut app)
+        let one = terminal.attr_has(style_at(h, x, 2).attr, terminal.ATTR_UNDERLINE)
+        let two = terminal.attr_has(style_at(h, x, 3).attr, terminal.ATTR_UNDERLINE)
+        assert one != two
+        // A field has a bar as before.
+        app.config.put(.Cursor, "underline")
+        assert app.caret_shape() is .UnderlineBlink
+        press_ctrl(mut app, 'f')
+        assert app.caret_shape() is .Bar
+        assert drawn(mut app).cursor_row == app.rows - 3
+    }
+}
+
+test "code in color" {
+    let app = small("let a = \"x\" // why\nlet n = 12\n")
+    app.buffers[0].move_to(app.buffers[0].len(), false)
+    let c = app.theme.palette()
+    let x = app.places().text_x
+    let plain = drawn(mut app)
+    assert style_at(plain, x, 2).fg == c.ink && style_at(plain, x + 8, 2).fg == c.ink
+    app.config.put(.CodeColors, "true")
+    let g = drawn(mut app)
+    assert style_at(g, x, 2).fg == c.keyword && style_at(g, x + 9, 2).fg == c.string
+    assert style_at(g, x + 13, 2).fg == c.dim && style_at(g, x + 8, 3).fg == c.number
+    // A bracket in a shell calls nothing.
+    let script = three_files()
+    script.config.put(.CodeColors, "true")
+    let h = drawn(mut script)
+    let at = script.places().text_x
+    assert terminal.cell_text(h, at + 11, 16) == "o" && style_at(h, at + 11, 16).fg == c.ink
+}
+
+test "the files panel on the right, and wider" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = three_files()
+        app.config.put(.PanelSide, "right")
+        app.config.put(.PanelWidth, "30")
+        let g = drawn(mut app)
+        assert screen_row(g, 2).starts_with("   1  #!/usr/bin/env fish")
+        assert terminal.cell_text(g, 76, 1) == "┬" && terminal.cell_text(g, 76, 2) == "│"
+        assert terminal.cell_text(g, 73, 2) == "▇"
+        assert screen_row(g, 2).ends_with("│  ~/labs") && screen_row(g, 4).ends_with("│   notes.md")
+        press(mut app, 82, 4)
+        assert app.file().name == "notes.md"
+        // The wheel scrolls what is under it.
+        app.show_tab(0)
+        app.mouse(terminal.MOUSE_SCROLL_DOWN, 0, 82, 4)
+        assert app.buffers[0].top.line == 0
+        app.config.put(.WheelLines, "5")
+        app.mouse(terminal.MOUSE_SCROLL_DOWN, 0, 20, 4)
+        assert app.buffers[0].top.line == 5
+        // Both sides of a split view and the settings page stay beside it.
+        app.run(.Split)
+        assert app.divider() == .Some(35)
+        app.run(.Settings)
+        assert screen_row(drawn(mut app), 2).contains("close  │  ~/labs")
+    }
+}
+
+test "whether the files panel is there at the start" {
+    let starts: [(str, u64, bool); 4] = [("auto", 80, true), ("auto", 60, false), ("open", 60, true), ("closed", 80, false)]
+    for (value, cols, there) in starts {
+        let config = Config.standard()
+        config.put(.Panel, value)
+        let app = App.new(move config, [Buffer.untitled("")], cols, 20)
+        assert app.panel == there
+    }
+}
+
+test "the buttons in the bottom bar" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = three_files()
+        app.config = Config.parse("theme = \"slate\"\n[buttons]\nundo = false\nsettings = true\nredo = true\n")
+        app.follow_theme()
+        assert screen_row(drawn(mut app), 29).starts_with("  save ^S   find ^F   redo ^Y   files ^B   settings alt+,   paper  ")
+        // The theme goes to paper, and back to the one from the settings.
+        press(mut app, 61, 29)
+        assert app.theme is .Paper
+        assert screen_row(drawn(mut app), 29).contains("alt+,   slate  ")
+        press(mut app, 61, 29)
+        assert app.theme is .Slate
+        press(mut app, 45, 29)
+        assert app.settings.open
+    }
+}
+
+test "lines around the cursor" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let text = ""
+        for i in 0..40 { text.push("line $i\n") }
+        let app = small(text)
+        app.config.put(.CursorMargin, "2")
+        // Eight rows of text: after six steps down the cursor is two rows from the bottom.
+        for _ in 0..6 { app.key(terminal.KEY_DOWN, 0) }
+        assert app.buffers[0].top.line == 1
+        for _ in 0..3 { app.key(terminal.KEY_UP, 0) }
+        assert app.buffers[0].top.line == 1
+        app.key(terminal.KEY_UP, 0)
+        assert app.buffers[0].top.line == 0
+        // A click leaves the text where it is, and the ends of the text can be reached.
+        press(mut app, 10, 9)
+        assert app.buffers[0].top.line == 0 && app.buffers[0].position().0 == 8
+        app.key(terminal.KEY_END, terminal.MOD_CTRL)
+        assert app.buffers[0].top.line == 33
+        // More than there is room for keeps the cursor in the middle.
+        app.config.put(.CursorMargin, "20")
+        app.key(terminal.KEY_HOME, terminal.MOD_CTRL)
+        for _ in 0..10 { app.key(terminal.KEY_DOWN, 0) }
+        assert app.buffers[0].top.line <= 7 && app.buffers[0].top.line >= 6
+    }
+}
+
+test "tabs or spaces in a new file" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        for (text, wants) in [("", "\t"), ("a\n", "\ta\n"), ("  a\n", "      a\n"), ("b\n  a\n", "    b\n  a\n")] {
+            let app = small(text)
+            app.config.put(.Indent, "tabs")
+            app.key(terminal.KEY_TAB, 0)
+            assert app.buffers[0].text() == wants
+        }
+    }
+}
+
+test "hidden files in the list and the tree" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = one_file("one\n")?
+        std.sys.write_text("/h/labs/.env", "x")?
+        app.here = "/h/labs"
+        app.show_tree("/h/labs")
+        app.run(.Open)
+        assert app.nodes.len() == 1 && app.prompt.shown.len() == 1
+        app.config.put(.HiddenFiles, "true")
+        app.show_tree("/h/labs")
+        app.run(.Open)
+        app.run(.Open)
+        assert app.nodes.len() == 2 && app.prompt.shown.len() == 2
+    }
+}
+
+priv const SECOND: u64 = 1_000_000_000
+
+test "saving by itself after a pause" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = one_file("one\n")?
+        app.now = SECOND
+        type_keys(mut app, "x")
+        assert app.tend_files() == 0
+        app.config.put(.AutoSave, "pause")
+        assert app.tend_files() == 2 * SECOND
+        app.now += SECOND / 2
+        type_keys(mut app, "y")
+        // The pause starts again.
+        assert app.tend_files() == app.now + SECOND
+        assert std.sys.Fs.read_text("/h/labs/a")? == "one\n"
+        app.now += SECOND
+        assert app.tend_files() == 0
+        assert std.sys.Fs.read_text("/h/labs/a")? == "xyone\n"
+        assert !app.buffers[0].changed
+        // Another program's change is never overwritten.
+        type_keys(mut app, "z")
+        std.sys.write_text("/h/labs/a", "theirs\n")?
+        let _ = app.tend_files()
+        app.now += SECOND
+        let _ = app.tend_files()
+        assert std.sys.Fs.read_text("/h/labs/a")? == "theirs\n"
+        assert app.buffers[0].changed && app.buffers[0].stale
+        // Neither does a deleted file come back.
+        app.buffers[0].stale = false
+        std.sys.Fs.remove("/h/labs/a")?
+        type_keys(mut app, "z")
+        for _ in 0..3 {
+            let _ = app.tend_files()
+            app.now += SECOND
+        }
+        assert !std.sys.Fs.exists("/h/labs/a")?
+        assert app.buffers[0].changed
+    }
+}
+
+test "saving by itself on leaving" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = one_file("one\n")?
+        std.sys.write_text("/h/labs/b", "two\n")?
+        assert app.open_path("/h/labs/b", .None)
+        app.config.put(.AutoSave, "leave")
+        type_keys(mut app, "x")
+        let _ = app.tend_files()
+        assert app.buffers[1].changed
+        app.show_tab(0)
+        let _ = app.tend_files()
+        assert !app.buffers[1].changed && std.sys.Fs.read_text("/h/labs/b")? == "xtwo\n"
+        // Another window counts too.
+        type_keys(mut app, "y")
+        app.event(.Focus { gained: false }, [])
+        let _ = app.tend_files()
+        assert std.sys.Fs.read_text("/h/labs/a")? == "yone\n"
+        app.event(.Focus { gained: true }, [])
+        // Closing and quitting need no question any more.
+        type_keys(mut app, "z")
+        app.close_tab(0)
+        assert app.buffers.len() == 1 && app.asking.is_none()
+        assert std.sys.Fs.read_text("/h/labs/a")? == "yzone\n"
+        type_keys(mut app, "z")
+        press_ctrl(mut app, 'q')
+        assert app.done
+        assert std.sys.Fs.read_text("/h/labs/b")?.contains("z")
+    }
+}
+
+test "the files that were open last time" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = one_file("one\n")?
+        std.sys.write_text("/h/labs/b", "two\n")?
+        let r = Memory { folder: "/h/state/nib", pid: 8 }
+        app.tend_session()
+        assert !std.sys.Fs.exists("/h/state/nib/open")?
+        app.config.put(.Start, "last")
+        assert app.open_path("/h/labs/b", .None)
+        app.tend_session()
+        let (paths, at) = r.last_open()
+        assert paths == ["/h/labs/a", "/h/labs/b"] && at == 1
+        app.show_tab(0)
+        app.tend_session()
+        assert r.last_open().1 == 0
+        app.close_tab(1)
+        app.tend_session()
+        assert r.last_open().0 == ["/h/labs/a"]
+        // An empty text does not count.
+        let next = App.new(Config.standard(), [Buffer.untitled("")], 80, 20)
+        next.memory = .Some(r)
+        next.config.put(.Start, "last")
+        next.tend_session()
+        let none = Memory { folder: "/h/nothing", pid: 8 }
+        assert none.last_open().0.is_empty()
+        assert std.sys.Fs.read_text("/h/state/nib/open")? == "0\n/h/labs/a\n"
+    }
+}

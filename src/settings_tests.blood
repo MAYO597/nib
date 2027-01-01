@@ -2,11 +2,12 @@ namespace nib
 
 priv const FILE: str = "/h/.config/nib/config.toml"
 
-/// An app with one file and the settings page open. The settings file holds `text`, if any.
+/// An app with one file and the whole settings page in sight. The settings file holds `text`, if any.
 priv fn on_page(text: str) -> App needs { std.sys.Fs, Clipboard } fails { std.sys.IoError } {
     let app = one_file("one\ntwo\n")?
     app.home = "/h"
     app.config_path = FILE
+    app.resize(106, 120)
     if !text.is_empty() {
         std.sys.Fs.make_dir_all("/h/.config/nib")?
         std.sys.write_text(FILE, text)?
@@ -43,14 +44,26 @@ priv fn click_on(mut app: App, label: str, part: str) needs { std.sys.Fs, Clipbo
 test "the settings page" {
     provide { std.sys.MemFs, Clipboard.Absent } {
         let app = on_page("")?
+        app.resize(106, 30)
         let g = drawn(mut app)
         assert screen_row(g, 2).contains("Settings  ~/.config/nib/config.toml")
         assert screen_row(g, 2).ends_with("close")
-        assert screen_row(g, 4).ends_with("Theme                        ink   paper   system")
-        assert screen_row(g, 5).ends_with("Mouse                        on   off")
-        assert screen_row(g, 8).ends_with("Tab width                    −  4  +")
-        assert screen_row(g, 12).ends_with("Shortcuts")
-        assert screen_row(g, 13).ends_with("Save                         ^S")
+        // `a` has no ending, so it is a kind of its own.
+        assert screen_row(g, 4).ends_with("Settings for                 all files   a")
+        assert screen_row(g, 6).ends_with("Look")
+        assert screen_row(g, 7).ends_with("Theme                        ink   paper   slate   contrast   system")
+        assert screen_row(g, 14).ends_with("Ruler at column              off   72   80   100   120")
+        assert screen_row(g, 17).ends_with("Tab width                    −  4  +")
+        // Tab goes from part to part.
+        for _ in 0..7 { app.key(terminal.KEY_TAB, 0) }
+        assert place_of(mut app, "Save ", "^S").1 > 0
+        app.key(terminal.KEY_TAB, terminal.MOD_SHIFT)
+        assert place_of(mut app, "Background", "#1f1e1b").1 == 5
+        // Without room for all values there is one, between two buttons.
+        app.resize(60, 30)
+        app.key(terminal.KEY_HOME, 0)
+        assert place_of(mut app, "Theme", "‹  ink      ›").1 == 7
+        app.resize(106, 120)
         // The text is out of sight, and typing does not reach it.
         type_keys(mut app, "x")
         app.paste("x")
@@ -86,23 +99,22 @@ test "changing settings by click and by key" {
         assert app.theme is .Paper
         assert saved()? == "theme = \"paper\"\n"
         click_on(mut app, "Tab width", "+")
-        assert app.config.tab == 5
-        // From Tab width up to Line numbers, and off.
-        app.key(terminal.KEY_UP, 0)
-        app.key(terminal.KEY_UP, 0)
+        assert app.config.number(.Tab) == 5
+        // From Tab width up over the heading to Line numbers, and off.
+        for _ in 0..3 { app.key(terminal.KEY_UP, 0) }
         app.key(terminal.KEY_RIGHT, 0)
         app.key(terminal.KEY_RIGHT, 0)
-        assert !app.config.line_numbers
-        app.key(terminal.KEY_UP, 0)
+        assert !app.config.is_on(.LineNumbers)
+        click_on(mut app, "Mouse  ", "Mouse")
         app.key(terminal.KEY_ENTER, 0)
-        assert !app.config.mouse && app.message == "Counts from the next start"
+        assert !app.config.is_on(.Mouse) && app.message == "Counts from the next start"
         let c = Config.parse(saved()?)
-        assert c.problem == "" && c.theme is .Paper && c.tab == 5 && !c.line_numbers && !c.mouse
+        assert c.problem == "" && c.value(.Theme) == "paper" && c.number(.Tab) == 5 && !c.is_on(.LineNumbers) && !c.is_on(.Mouse)
         // The button in the bottom bar stays out of the file.
         let before = saved()?
         app.key(terminal.KEY_ESCAPE, 0)
         click_on(mut app, "save", "ink")
-        assert app.theme is .Ink && app.config.theme is .Paper
+        assert app.theme is .Ink && app.config.value(.Theme) == "paper"
         assert saved()? == before
     }
 }
@@ -112,7 +124,7 @@ test "the settings file keeps everything else" {
         let app = on_page("# mine\ntab = 2   # narrow\n\n[keys]\n# saves\nsave = \"ctrl+s\"\n")?
         click_on(mut app, "Tab width", "+")
         click_on(mut app, "Wrap", " on ")
-        assert app.config.tab == 3 && app.config.wrap
+        assert app.config.number(.Tab) == 3 && app.config.is_on(.Wrap)
         app.key(terminal.KEY_END, 0)
         click_on(mut app, "Find in folder", "alt+f")
         press_alt(mut app, 'x')
@@ -120,13 +132,13 @@ test "the settings file keeps everything else" {
         assert text.contains("# mine\ntab = 3   # narrow\n")
         assert text.contains("# saves\nsave = \"ctrl+s\"\n")
         let c = Config.parse(text)
-        assert c.problem == "" && c.wrap && c.hint(.FindInFolder) == "alt+x"
+        assert c.problem == "" && c.is_on(.Wrap) && c.hint(.FindInFolder) == "alt+x"
         // The shortcut to wrap is for now only, also when another setting is saved.
         app.key(terminal.KEY_ESCAPE, 0)
         press_alt(mut app, 'z')
         press_alt(mut app, ',')
         click_on(mut app, "Tab width", "−")
-        assert !app.config.wrap && Config.parse(saved()?).wrap
+        assert !app.style(0).wrap && Config.parse(saved()?).is_on(.Wrap)
     }
 }
 
@@ -146,11 +158,11 @@ test "new shortcuts" {
     provide { std.sys.MemFs, Clipboard.Absent } {
         let app = on_page("")?
         click_on(mut app, "Save ", "^S")
-        assert app.settings.taking
+        assert app.settings.taking is .Keys
         assert place_of(mut app, "Save ", "press the new keys").1 > 0
         // Esc keeps the old one, and the page.
         app.key(terminal.KEY_ESCAPE, 0)
-        assert !app.settings.taking && app.settings.open
+        assert app.settings.taking is .Nothing && app.settings.open
         // A key that does something else, one that types and one that nib needs.
         let typed = "Use Ctrl or Alt with a letter, or a function key"
         let refused: Vec<(u32, u8, str)> = [
@@ -185,7 +197,7 @@ test "the page scrolls with the keys and the wheel" {
         assert place_of(mut app, "Settings  ", "alt+,").1 > 0
         app.key(terminal.KEY_HOME, 0)
         assert app.settings.top == 0
-        for _ in 0..30 { app.mouse(terminal.MOUSE_SCROLL_DOWN, 0, 40, 6) }
+        for _ in 0..40 { app.mouse(terminal.MOUSE_SCROLL_DOWN, 0, 40, 6) }
         let _ = drawn(mut app)
         assert place_of(mut app, "Settings  ", "alt+,").1 > 0
     }
@@ -199,5 +211,80 @@ test "the theme follows the terminal when the settings say so" {
         assert app.theme is .Paper
         click_on(mut app, "Theme", "ink")
         assert app.theme is .Ink
+    }
+}
+
+test "settings for files like this one" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = on_page("tab = 8\n")?
+        app.buffers[0].rename("/h/labs/notes.md", "notes.md", "~/labs")
+        click_on(mut app, "Settings for", "*.md")
+        // Only what can differ from file to file is there.
+        assert place_of(mut app, "Theme", "ink").1 == 0 && place_of(mut app, "Save ", "^S").1 == 0
+        assert place_of(mut app, "Tab width", "8").1 > 0 && place_of(mut app, "Tab width", "reset").1 == 0
+        click_on(mut app, "Tab width", "−")
+        click_on(mut app, "Wrap", " on ")
+        assert saved()? == "tab = 8\n\n[files.md]\ntab = 7\nwrap = true\n"
+        assert app.style(0).tab == 7 && app.style(0).wrap
+        assert app.config.style("a.fish").tab == 8 && !app.config.style("a.fish").wrap
+        click_on(mut app, "Tab width", "reset")
+        assert app.style(0).tab == 8
+        // The Delete key does the same.
+        click_on(mut app, "Wrap", "Wrap")
+        app.key(terminal.KEY_DELETE, 0)
+        assert !app.style(0).wrap
+        click_on(mut app, "Settings for", "all files")
+        assert place_of(mut app, "Theme", "ink").1 > 0
+    }
+}
+
+test "typing a color" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = on_page("")?
+        click_on(mut app, "Background", "#1f1e1b")
+        assert app.settings.taking is .Color
+        type_keys(mut app, "#10203")
+        app.key(terminal.KEY_ENTER, 0)
+        assert app.message == "Type a color such as #1f1e1b" && app.settings.taking is .Color
+        type_keys(mut app, "0")
+        app.key(terminal.KEY_ENTER, 0)
+        assert app.settings.taking is .Nothing
+        assert saved()? == "[colors.ink]\nback = \"#102030\"\n"
+        assert style_at(drawn(mut app), 60, 1).bg == terminal.hex_color(0x102030)
+        // Esc keeps the colour, and a pasted one works too.
+        click_on(mut app, "Background", "#102030")
+        app.key(terminal.KEY_ESCAPE, 0)
+        assert app.settings.open && app.settings.taking is .Nothing
+        click_on(mut app, "Lines  ", "#383632")
+        app.paste("AABBCC\n")
+        app.key(terminal.KEY_ENTER, 0)
+        assert show_color(app.config.palette(.Ink).line) == "#aabbcc"
+        click_on(mut app, "Background", "reset")
+        assert app.config.tint(.Ink, "back").is_none()
+        // An empty one goes back as well.
+        click_on(mut app, "Lines  ", "#aabbcc")
+        app.key(terminal.KEY_BACKSPACE, 0)
+        app.key(terminal.KEY_ENTER, 0)
+        assert app.config.tint(.Ink, "line").is_none()
+        assert Config.parse(saved()?).problem == ""
+    }
+}
+
+test "every row of the page can be changed and read back" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = on_page("")?
+        let last = std.u64.MAX
+        // Enter on every row that has values, from the top down.
+        for _ in 0..200 {
+            if app.settings.picked == last { break }
+            last = app.settings.picked
+            if last > 0 { app.key(terminal.KEY_RIGHT, 0) }
+            assert Config.parse((try std.sys.Fs.read_text(FILE)).ok() ?? "").problem == ""
+            let _ = drawn(mut app)
+            app.key(terminal.KEY_DOWN, 0)
+        }
+        let c = Config.parse(saved()?)
+        assert c.value(.Theme) == "paper" && c.value(.Cursor) == "bar" && c.number(.Ruler) == 72
+        assert c.value(.AutoSave) == "pause" && c.value(.Start) == "empty" && c.number(.PanelWidth) == 22
     }
 }

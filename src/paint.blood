@@ -1,13 +1,29 @@
 /// Code colouring with weight alone: keywords and headings are bold, comments, flags and
-/// finished to-dos are dimmed, everything else is plain.
+/// finished to-dos are dimmed, everything else is plain. The settings can add colours to that.
 namespace nib
 
 @derive(Copy, Eq, Show)
 pub enum Weight { Plain, Bold, Dim }
 
-/// Bytes `start..end` of one line, drawn with `weight`. Plain text has no span.
+/// What a piece of code is, for its colour.
 @derive(Copy, Eq, Show)
-pub struct Span { pub start: u64, pub end: u64, pub weight: Weight }
+pub enum Hue { None, Keyword, String, Number, Type, Function }
+
+/// Bytes `start..end` of one line, drawn with `weight`, and with the colour of `hue` when code is in
+/// colour. Text that is plain either way has no span.
+@derive(Copy, Eq, Show)
+pub struct Span { pub start: u64, pub end: u64, pub weight: Weight, pub hue: Hue = .None }
+
+pub fn Hue.color(h: Hue, c: Palette) -> terminal.Color {
+    match h {
+        .None => c.ink,
+        .Keyword => c.keyword,
+        .String => c.string,
+        .Number => c.number,
+        .Type => c.kind,
+        .Function => c.function,
+    }
+}
 
 @derive(Copy, Eq, Show)
 pub enum Syntax { Plain, Markdown, Shell, Config, Code }
@@ -60,7 +76,7 @@ priv fn shebang_program(first_line: str) -> str {
 }
 
 /// What follows the last `mark` in `text`, or all of it.
-priv fn after_last(text: str, mark: u8) -> str {
+pub fn after_last(text: str, mark: u8) -> str {
     let at = text.len()
     while at > 0 && text.byte(at - 1) != mark { at -= 1 }
     text[at..text.len()].clone()
@@ -171,13 +187,23 @@ priv fn code_line(mut p: Painter, line: str, mut out: Vec<Span>) {
         } else {
             .Plain
         }
-        if weight is .Plain { continue }
+        let hue: Hue = match run.tone {
+            _ if weight is .Dim || table => .None,
+            _ if weight is .Bold => .Keyword,
+            .StringLit => .String,
+            .Number | .Constant => .Number,
+            .Type => .Type,
+            // In a shell a word before a `(` is an argument.
+            .Function if !(p.syntax is .Shell) => .Function,
+            _ => .None,
+        }
+        if weight is .Plain && hue is .None { continue }
         let end = std.num.max<u64>(run.end, flag_end)
         let last = out.len()
-        if last > 0 && out[last - 1].end == run.start && out[last - 1].weight == weight {
+        if last > 0 && out[last - 1].end == run.start && out[last - 1].weight == weight && out[last - 1].hue == hue {
             out[last - 1].end = end
         } else {
-            out.push(Span { start: run.start, end, weight })
+            out.push(Span { start: run.start, end, weight, hue })
         }
     }
 }

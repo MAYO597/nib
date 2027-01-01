@@ -2,8 +2,47 @@
 /// in the file is reported in the bottom bar instead of stopping nib.
 namespace nib
 
+/// Every setting but the colours and the shortcuts.
 @derive(Copy, Eq, Show)
-pub enum ThemeChoice { Ink, Paper, System }
+pub enum Setting {
+    Theme, CodeColors, Cursor, CursorBlink, CurrentLine, LineNumbers, ShowBlanks, Ruler
+    Tab, Indent, Wrap, AutoClose, CleanOnSave
+    AutoSave, Start, HiddenFiles, Mouse, WheelLines, CursorMargin
+    Panel, PanelSide, PanelWidth
+    /// A button in the bottom bar. The key says which one.
+    Button
+}
+
+/// What a setting can be: on or off, one of the words it offers, or a number.
+@derive(Copy, Eq, Show)
+pub enum ValueKind { Flag, Word, Number { least: u64, most: u64 } }
+
+/// Where a setting is on the settings page.
+@derive(Copy, Eq, Show)
+pub enum Part { Look, Editing, Files, Screen, Buttons }
+
+/// A setting with its value, which is written as in the settings file but without quotes.
+pub struct Spec {
+    pub setting: Setting
+    pub part: Part
+    /// Its name in the settings file, and the one on the page.
+    pub key: str
+    pub label: str
+    pub kind: ValueKind
+    /// The values to pick from on the page. A number without any has a button for less and for more.
+    pub offers: Vec<str>
+    pub value: str
+    /// A kind of file can have its own value.
+    pub per_file: bool = false
+    /// A change counts from the next start.
+    pub later: bool = false
+}
+
+/// The value of a setting for one kind of file, such as `md`.
+priv struct Own { file: str, setting: Setting, value: str }
+
+/// Another colour for a part of a theme.
+priv struct Tint { theme: Theme, name: str, color: u32 }
 
 /// What a shortcut can do.
 @derive(Copy, Eq, Show)
@@ -52,18 +91,67 @@ pub fn Command.label(c: Command) -> str {
 }
 
 pub struct Config {
-    pub theme: ThemeChoice = .Ink
-    pub mouse: bool = true
-    pub line_numbers: bool = true
-    pub wrap: bool = false
-    pub tab: u64 = 4
-    /// Type the closing bracket or quote along with the opening one.
-    pub auto_close: bool = false
-    /// Strip blanks from the ends of lines, and end the last line, on every save.
-    pub clean_on_save: bool = false
+    pub specs: Vec<Spec>
+    priv own: Vec<Own> = []
+    priv tints: Vec<Tint> = []
     priv keys: Vec<Binding>
     /// The first mistake found in the file, or `""`.
     pub problem: str = ""
+}
+
+/// How nib shows and edits one file, by the settings for its kind.
+@derive(Copy)
+pub struct Style {
+    pub tab: u64, pub indent_tabs: bool, pub wrap: bool, pub line_numbers: bool, pub show_blanks: bool
+    /// The column with a line, or 0.
+    pub ruler: u64
+    pub auto_close: bool, pub clean_on_save: bool
+}
+
+priv fn flag(setting: Setting, part: Part, key: str, label: str, value: bool) -> Spec {
+    Spec { setting, part, key: key.clone(), label: label.clone(), kind: .Flag, offers: ["true", "false"], value: if value { "true" } else { "false" } }
+}
+
+/// A setting that is one of `offers`, and the first of them by default.
+priv fn word(setting: Setting, part: Part, key: str, label: str, move offers: Vec<str>) -> Spec {
+    let value = offers[0].clone()
+    Spec { setting, part, key: key.clone(), label: label.clone(), kind: .Word, offers, value }
+}
+
+priv fn number(setting: Setting, part: Part, key: str, label: str, least: u64, most: u64, value: u64) -> Spec {
+    Spec { setting, part, key: key.clone(), label: label.clone(), kind: .Number { least, most }, offers: [], value: "$value" }
+}
+
+priv fn button(name: str, value: bool) -> Spec { flag(.Button, .Buttons, "buttons.$name", name, value) }
+
+/// Every setting with its default, in the order of the page.
+priv fn standard_specs() -> Vec<Spec> {
+    [
+        word(.Theme, .Look, "theme", "Theme", ["ink", "paper", "slate", "contrast", "system"]),
+        flag(.CodeColors, .Look, "code_colors", "Colors in code", false),
+        word(.Cursor, .Look, "cursor", "Cursor", ["block", "bar", "underline"]),
+        flag(.CursorBlink, .Look, "cursor_blink", "Blinking cursor", false),
+        flag(.CurrentLine, .Look, "current_line", "Mark the current line", false),
+        Spec { per_file: true, ..flag(.LineNumbers, .Look, "line_numbers", "Line numbers", true) },
+        Spec { per_file: true, ..flag(.ShowBlanks, .Look, "show_blanks", "Show spaces and tabs", false) },
+        Spec { per_file: true, offers: ["0", "72", "80", "100", "120"], ..number(.Ruler, .Look, "ruler", "Ruler at column", 0, 500, 0) },
+        Spec { per_file: true, ..number(.Tab, .Editing, "tab", "Tab width", 1, 16, 4) },
+        Spec { per_file: true, ..word(.Indent, .Editing, "indent", "Indent new files with", ["spaces", "tabs"]) },
+        Spec { per_file: true, ..flag(.Wrap, .Editing, "wrap", "Wrap long lines", false) },
+        Spec { per_file: true, ..flag(.AutoClose, .Editing, "auto_close", "Close brackets, quotes", false) },
+        Spec { per_file: true, ..flag(.CleanOnSave, .Editing, "clean_on_save", "Clean up when saving", false) },
+        word(.AutoSave, .Files, "auto_save", "Save by itself", ["off", "pause", "leave"]),
+        Spec { later: true, ..word(.Start, .Files, "start", "Start with", ["files", "empty", "last"]) },
+        flag(.HiddenFiles, .Files, "hidden_files", "Show hidden files", false),
+        Spec { later: true, ..flag(.Mouse, .Screen, "mouse", "Mouse", true) },
+        number(.WheelLines, .Screen, "wheel_lines", "Lines per wheel step", 1, 20, 3),
+        number(.CursorMargin, .Screen, "cursor_margin", "Lines around the cursor", 0, 20, 0),
+        Spec { later: true, ..word(.Panel, .Screen, "panel", "Files panel at start", ["auto", "open", "closed"]) },
+        word(.PanelSide, .Screen, "panel_side", "Files panel side", ["left", "right"]),
+        number(.PanelWidth, .Screen, "panel_width", "Files panel width", 17, 60, 21),
+        button("save", true), button("open", false), button("find", true), button("undo", true), button("redo", false),
+        button("files", true), button("split", false), button("settings", false), button("theme", true),
+    ]
 }
 
 priv fn ctrl(command: Command, name: str, key: u32) -> Binding {
@@ -76,6 +164,7 @@ priv fn alt(command: Command, name: str, key: u32) -> Binding {
 
 pub fn Config.standard() -> Config {
     Config {
+        specs: standard_specs(),
         keys: [
             ctrl(.Save, "save", 's'), ctrl(.Find, "find", 'f'), ctrl(.Replace, "replace", 'r'),
             ctrl(.Undo, "undo", 'z'), ctrl(.Redo, "redo", 'y'), ctrl(.Files, "files", 'b'), ctrl(.Cut, "cut", 'x'),
@@ -114,60 +203,147 @@ priv fn Config.complain(mut c: Config, problem: str) {
     if c.problem.is_empty() { c.problem = "config.toml: $problem" }
 }
 
-/// What `value` says, or `old` with a complaint when it is no yes or no.
-priv fn Config.flag(mut c: Config, key: str, value: toml.Value, old: bool) -> bool {
-    if value is toml.Value.Bool { v } { return v }
-    c.complain("$key is true or false")
-    old
+// Values
+
+priv fn Config.spec_at(c: Config, key: str) -> Option<u64> {
+    for i in 0..c.specs.len() { if c.specs[i].key == key { return .Some(i) } }
+    .None
 }
 
-priv fn Config.set(mut c: Config, key: str, value: toml.Value) {
-    match key {
-        "theme" => match if value is toml.Value.Str { v } { v } else { "" } {
-            "ink" => c.theme = .Ink,
-            "paper" => c.theme = .Paper,
-            "system" => c.theme = .System,
-            _ => c.complain("theme is ink, paper or system"),
+/// The value of a setting that is no button.
+pub fn Config.value(c: Config, setting: Setting) -> str {
+    for spec in c.specs { if spec.setting == setting { return spec.value.clone() } }
+    ""
+}
+
+/// The value of a setting in the file called `name`.
+pub fn Config.value_in(c: Config, setting: Setting, name: str) -> str { c.own_value(setting, file_kind(name)) ?? c.value(setting) }
+
+/// What the files of `kind` have instead of the value for all files.
+pub fn Config.own_value(c: Config, setting: Setting, kind: str) -> Option<str> {
+    for own in c.own { if own.setting == setting && own.file == kind { return .Some(own.value.clone()) } }
+    .None
+}
+
+pub fn Config.is_on(c: Config, setting: Setting) -> bool { c.value(setting) == "true" }
+pub fn Config.number(c: Config, setting: Setting) -> u64 { std.num.parse_u64(c.value(setting)) ?? 0 }
+
+/// The command whose shortcut has the name `name` in the file.
+pub fn Config.named(c: Config, name: str) -> Option<Command> {
+    for binding in c.keys { if binding.name == name { return .Some(binding.command) } }
+    .None
+}
+
+pub fn Config.style(c: Config, name: str) -> Style {
+    Style {
+        tab: std.num.parse_u64(c.value_in(.Tab, name)) ?? 4,
+        indent_tabs: c.value_in(.Indent, name) == "tabs",
+        wrap: c.value_in(.Wrap, name) == "true",
+        line_numbers: c.value_in(.LineNumbers, name) == "true",
+        show_blanks: c.value_in(.ShowBlanks, name) == "true",
+        ruler: std.num.parse_u64(c.value_in(.Ruler, name)) ?? 0,
+        auto_close: c.value_in(.AutoClose, name) == "true",
+        clean_on_save: c.value_in(.CleanOnSave, name) == "true",
+    }
+}
+
+/// The kind of file the settings go by: what follows the last dot, or the whole name without one.
+pub fn file_kind(name: str) -> str { after_last(std.text.ascii_lower_str(name), '.') }
+
+/// The theme's colours, with the changes from the settings.
+pub fn Config.palette(c: Config, theme: Theme) -> Palette {
+    let palette = theme.palette()
+    for tint in c.tints { if tint.theme == theme { palette.set(tint.name, tint.color) } }
+    palette
+}
+
+/// The colour the settings give a part of `theme`, if any.
+pub fn Config.tint(c: Config, theme: Theme, name: str) -> Option<u32> {
+    for tint in c.tints { if tint.theme == theme && tint.name == name { return .Some(tint.color) } }
+    .None
+}
+
+/// A value as the settings file has it.
+pub fn Spec.raw(s: Spec, value: str) -> str { if s.kind is .Word { toml.format_toml_string(value) } else { value.clone() } }
+
+/// The value in the file, or `None` when this setting cannot be that.
+pub fn Spec.read(s: Spec, value: toml.Value) -> Option<str> {
+    match value {
+        toml.Value.Bool { v } if s.kind is .Flag => .Some(if v { "true" } else { "false" }),
+        toml.Value.Str { v } if s.kind is .Word && s.offers.contains(v) => .Some(v.clone()),
+        toml.Value.Int { v } => if s.kind is .Number { least, most } && v >= least.to_i64() && v <= most.to_i64() { .Some("$v") } else { .None },
+        _ => .None,
+    }
+}
+
+/// What is wrong with a value that `read` refused.
+priv fn Spec.wants(s: Spec) -> str {
+    match s.kind {
+        .Flag => "${s.key} is true or false",
+        .Number { least, most } => "${s.key} is a number from $least to $most",
+        .Word => {
+            let last = s.offers.len() - 1
+            "${s.key} is ${std.text.join(s.offers.slice(0, last), ", ")} or ${s.offers[last]}"
         },
-        "mouse" => c.mouse = c.flag(key, value, c.mouse),
-        "line_numbers" => c.line_numbers = c.flag(key, value, c.line_numbers),
-        "wrap" => c.wrap = c.flag(key, value, c.wrap),
-        "auto_close" => c.auto_close = c.flag(key, value, c.auto_close),
-        "clean_on_save" => c.clean_on_save = c.flag(key, value, c.clean_on_save),
-        "tab" => if value is toml.Value.Int { v } && v >= 1 && v <= 16 { c.tab = v.to_u64() } else { c.complain("tab is a number from 1 to 16") },
-        "keys" => if value is toml.Value.Table { entries } {
-            for entry in entries { c.bind(entry.key, entry.value) }
+    }
+}
+
+// Reading the file
+
+pub fn Config.set(mut c: Config, key: str, value: toml.Value) {
+    if value is toml.Value.Table { entries } {
+        for entry in entries {
+            match key {
+                "keys" => c.bind(entry.key, entry.value),
+                "files" => c.set_own(entry.key, entry.value),
+                "colors" => c.set_tints(entry.key, entry.value),
+                _ => c.set("$key.${entry.key}", entry.value),
+            }
+        }
+        return
+    }
+    if key is "keys" | "files" | "colors" | "buttons" { return c.complain("$key is a [$key] section") }
+    let .Some(i) = c.spec_at(key) else { return c.complain("unknown setting $key") }
+    if c.specs[i].read(value) is .Some(read) { c.specs[i].value = read } else { c.complain(c.specs[i].wants()) }
+}
+
+/// Reads `[files.NAME]`, the settings for one kind of file.
+priv fn Config.set_own(mut c: Config, name: str, value: toml.Value) {
+    let toml.Value.Table { entries } = value else { return c.complain("files.$name is a section") }
+    let file = std.text.ascii_lower_str(name)
+    for entry in entries {
+        let .Some(i) = c.spec_at(entry.key) else {
+            c.complain("unknown setting files.$name.${entry.key}")
+            continue
+        }
+        if !c.specs[i].per_file {
+            c.complain("${entry.key} is for all files")
+        } else if c.specs[i].read(entry.value) is .Some(read) {
+            c.own.push(Own { file: file.clone(), setting: c.specs[i].setting, value: read })
         } else {
-            c.complain("keys is a [keys] section")
-        },
-        _ => c.complain("unknown setting $key"),
+            c.complain("files.$name: ${c.specs[i].wants()}")
+        }
     }
 }
 
-/// A setting other than a shortcut, as `values_of` has it.
-pub fn Config.value(c: Config, key: str) -> str {
-    let flag = match key {
-        "theme" => return match c.theme {
-            .Ink => "ink",
-            .Paper => "paper",
-            .System => "system",
-        },
-        "tab" => return "${c.tab}",
-        "mouse" => c.mouse,
-        "line_numbers" => c.line_numbers,
-        "wrap" => c.wrap,
-        "auto_close" => c.auto_close,
-        _ => c.clean_on_save,
-    }
-    if flag { "true" } else { "false" }
-}
-
-/// What a setting other than a shortcut can be.
-pub fn values_of(key: str) -> Vec<str> {
-    match key {
-        "theme" => ["ink", "paper", "system"],
-        "tab" => ["$i" for i in 1..17],
-        _ => ["true", "false"],
+/// Reads `[colors.THEME]`.
+priv fn Config.set_tints(mut c: Config, name: str, value: toml.Value) {
+    let .Some(theme) = Theme.named(name) else { return c.complain("there is no theme $name to color") }
+    let toml.Value.Table { entries } = value else { return c.complain("colors.$name is a section") }
+    for entry in entries {
+        if !has_color(entry.key) {
+            c.complain("unknown color ${entry.key}")
+            continue
+        }
+        let color: Option<u32> = match entry.value {
+            toml.Value.Str { v } => read_color(v),
+            _ => .None,
+        }
+        if color is .Some(color) {
+            c.tints.push(Tint { theme, name: entry.key.clone(), color })
+        } else {
+            c.complain("${entry.key} is a color such as \"#1f1e1b\"")
+        }
     }
 }
 

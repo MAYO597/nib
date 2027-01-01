@@ -1,0 +1,156 @@
+/// The themes and their colours.
+namespace nib
+
+@derive(Copy, Eq, Show)
+pub enum Theme { Ink, Paper, Slate, Contrast }
+
+pub const THEMES: [Theme; 4] = [.Ink, .Paper, .Slate, .Contrast]
+
+pub fn Theme.name(t: Theme) -> str {
+    match t {
+        .Ink => "ink",
+        .Paper => "paper",
+        .Slate => "slate",
+        .Contrast => "contrast",
+    }
+}
+
+pub fn Theme.named(name: str) -> Option<Theme> {
+    for theme in THEMES { if theme.name() == name { return .Some(theme) } }
+    .None
+}
+
+@derive(Copy)
+pub struct Palette {
+    pub back: terminal.Color, pub ink: terminal.Color, pub dim: terminal.Color
+    pub line: terminal.Color, pub hover: terminal.Color, pub hit: terminal.Color
+    pub empty: terminal.Color, pub red: terminal.Color, pub amber: terminal.Color
+    /// Dimmed text on a solid block, such as the key on the menu row under the pointer.
+    pub on_dim: terminal.Color
+    /// What code has when it is in colour.
+    pub keyword: terminal.Color, pub string: terminal.Color, pub number: terminal.Color
+    pub kind: terminal.Color, pub function: terminal.Color
+}
+
+/// The colours the settings can change: the name in the file, and what the page calls it.
+pub fn color_names() -> Vec<(str, str)> {
+    [
+        ("back", "Background"), ("ink", "Text"), ("dim", "Dimmed text"), ("line", "Lines"),
+        ("hover", "Under the pointer"), ("hit", "Matches"), ("empty", "Rest of scroll bar"), ("red", "Red"), ("amber", "Amber"),
+        ("on_dim", "Keys on solid rows"), ("keyword", "Code: keywords"), ("string", "Code: strings"),
+        ("number", "Code: numbers"), ("type", "Code: types"), ("function", "Code: functions"),
+    ]
+}
+
+pub fn has_color(name: str) -> bool {
+    for (known, _) in color_names() { if known == name { return true } }
+    false
+}
+
+/// Gives the part called `name` another colour, `0xRRGGBB`.
+pub fn Palette.set(mut p: Palette, name: str, color: u32) {
+    let color = terminal.hex_color(color)
+    match name {
+        "back" => p.back = color,
+        "ink" => p.ink = color,
+        "dim" => p.dim = color,
+        "line" => p.line = color,
+        "hover" => p.hover = color,
+        "hit" => p.hit = color,
+        "empty" => p.empty = color,
+        "red" => p.red = color,
+        "amber" => p.amber = color,
+        "on_dim" => p.on_dim = color,
+        "keyword" => p.keyword = color,
+        "string" => p.string = color,
+        "number" => p.number = color,
+        "type" => p.kind = color,
+        "function" => p.function = color,
+        _ => {},
+    }
+}
+
+/// The colour of the part called `name`.
+pub fn Palette.get(p: Palette, name: str) -> terminal.Color {
+    match name {
+        "back" => p.back,
+        "dim" => p.dim,
+        "line" => p.line,
+        "hover" => p.hover,
+        "hit" => p.hit,
+        "empty" => p.empty,
+        "red" => p.red,
+        "amber" => p.amber,
+        "on_dim" => p.on_dim,
+        "keyword" => p.keyword,
+        "string" => p.string,
+        "number" => p.number,
+        "type" => p.kind,
+        "function" => p.function,
+        _ => p.ink,
+    }
+}
+
+/// Reads `#1f1e1b`, or the same without `#`.
+pub fn read_color(text: str) -> Option<u32> {
+    let from: u64 = if text.starts_with("#") { 1 } else { 0 }
+    let digits = std.text.ascii_lower_str(text[from..text.len()].clone())
+    if digits.len() != 6 { return .None }
+    let color: u32 = 0
+    for i in 0..6 {
+        let b = digits.byte(i)
+        let digit = if b >= '0' && b <= '9' { b - '0' } else if b >= 'a' && b <= 'f' { b - 'a' + 10 } else { return .None }
+        color = color * 16 + digit.to_u32()
+    }
+    .Some(color)
+}
+
+/// A colour as `read_color` takes it.
+pub fn show_color(color: terminal.Color) -> str {
+    let terminal.Color.Rgb { r, g, b } = color else { return "" }
+    let out = "#"
+    for part in [r, g, b] { std.text.push_hex_u64(mut out, part.to_u64(), 2) }
+    out
+}
+
+pub fn Theme.palette(t: Theme) -> Palette {
+    match t {
+        .Ink => palette_of([
+            0x1F1E1B, 0xEDE8DC, 0xA8A194, 0x383632, 0x2D2C28, 0x484642, 0x3C3A36, 0xF07A66, 0xE2A63C, 0x595751,
+            0xE2A63C, 0xA9BE7F, 0xD99A7C, 0x8FB8B0, 0x9DB4D6,
+        ]),
+        .Paper => palette_of([
+            0xF8F5EC, 0x34322D, 0x5F5A50, 0xE0DED5, 0xEAE7DF, 0xD5D2CA, 0xDEDCD3, 0xB23A2A, 0x9C5B07, 0xCDCAC2,
+            0x8A4B00, 0x4A6420, 0x9A4326, 0x1F6460, 0x2F5586,
+        ]),
+        .Slate => palette_of([
+            0x2B3038, 0xD5DAE1, 0xA3ACB9, 0x414854, 0x363C46, 0x505967, 0x485160, 0xE88A85, 0xD9B26F, 0x565E6A,
+            0xD9B26F, 0xA5C294, 0xDCA38C, 0x8CC0C4, 0x9CBBE2,
+        ]),
+        .Contrast => palette_of([
+            0x000000, 0xFFFFFF, 0xD0D0D0, 0x6A6A6A, 0x2A2A2A, 0x4A4A4A, 0x5A5A5A, 0xFF8A7A, 0xFFD24A, 0x3A3A3A,
+            0xFFD24A, 0x9BE88B, 0xFFB08A, 0x7FE3E0, 0x9CCBFF,
+        ]),
+    }
+}
+
+/// A palette from its colours in the order of `color_names`.
+priv fn palette_of(colors: [u32; 15]) -> Palette {
+    let none = terminal.hex_color(0)
+    let p = Palette {
+        back: none, ink: none, dim: none, line: none, hover: none, hit: none, empty: none, red: none, amber: none,
+        on_dim: none, keyword: none, string: none, number: none, kind: none, function: none,
+    }
+    let names = color_names()
+    for i in 0..names.len() { p.set(names[i].0, colors[i]) }
+    p
+}
+
+/// The colour between two others.
+pub fn halfway(a: terminal.Color, b: terminal.Color) -> terminal.Color {
+    let terminal.Color.Rgb { r: r1, g: g1, b: b1 } = a else { return a }
+    let terminal.Color.Rgb { r: r2, g: g2, b: b2 } = b else { return a }
+    terminal.Color.Rgb { r: mean(r1, r2), g: mean(g1, g2), b: mean(b1, b2) }
+}
+
+priv fn mean(a: u8, b: u8) -> u8 { ((a.to_u64() + b.to_u64()) / 2).to_u8() }

@@ -49,7 +49,7 @@ pub fn App.stop_quitting(mut app: App) { for b in mut app.buffers { b.abandoned 
 
 pub fn App.try_quit(mut app: App) needs { std.sys.Fs } {
     for i in 0..app.buffers.len() {
-        if app.buffers[i].changed && !app.buffers[i].abandoned {
+        if app.buffers[i].changed && !app.buffers[i].abandoned && !app.auto_save(i) {
             app.show_tab(i)
             app.asking = .Some(.Quit)
             return

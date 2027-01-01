@@ -35,6 +35,8 @@ pub enum Action {
     Page
     Setting { index: u64 }
     Set { index: u64, value: u64 }
+    /// Back to the value a setting has without the one in this row.
+    Reset { index: u64 }
 }
 
 @derive(Copy, Eq, Show)
@@ -196,7 +198,8 @@ priv fn App.put_cursor(mut app: App, x: u64, y: u64) {
 
 priv fn App.move_cursor(mut app: App, at: u64, extend: bool) {
     app.buffers[app.current].move_to(at, extend)
-    app.buffers[app.current].reveal(at, at, app.frame())
+    // The margin is for the keys: a click must not move the text away from under the pointer.
+    app.buffers[app.current].reveal(at, at, Frame { margin: 0, ..app.frame() })
 }
 
 /// The byte under the pointer, after scrolling a row when the pointer is above or below the text.
@@ -232,14 +235,15 @@ priv fn App.wheel(mut app: App, down: bool, x: u64, y: u64) {
     app.words.clear()
     if app.wants.is_some() { return app.scroll_list(down) }
     let p = app.places()
-    if x < p.side && y >= TEXT_Y && y < TEXT_Y + p.height {
-        app.panel_top = if down { app.panel_top + 3 } else { less(app.panel_top, 3) }
+    let lines = app.config.number(.WheelLines)
+    if (x < p.left || x >= p.right) && y >= TEXT_Y && y < TEXT_Y + p.height {
+        app.panel_top = if down { app.panel_top + lines } else { less(app.panel_top, lines) }
     } else if app.settings.open {
         app.scroll_settings(down)
     } else {
         let tab = app.tab_under(x, y) ?? app.current
         let frame = app.frame_of(tab)
-        app.buffers[tab].scroll(down, 3, frame)
+        app.buffers[tab].scroll(down, lines, frame)
     }
 }
 
@@ -284,7 +288,7 @@ priv fn App.act(mut app: App, action: Action) needs { std.sys.Fs, Clipboard } {
     let menu = app.menu
     if !(action is .Nothing) {
         app.menu = .None
-        app.settings.taking = false
+        app.settings.taking = .Nothing
     }
     match action {
         .Look { way } => app.change_how(way),
@@ -309,7 +313,7 @@ priv fn App.act(mut app: App, action: Action) needs { std.sys.Fs, Clipboard } {
         .FindThis => app.open_search(),
         .FlipTheme => {
             app.flipped = true
-            app.theme = if app.theme is .Ink { .Paper } else { .Ink }
+            app.theme = app.other_theme()
         },
         .FindField => {
             app.focus = .Find
@@ -335,7 +339,8 @@ priv fn App.act(mut app: App, action: Action) needs { std.sys.Fs, Clipboard } {
         },
         .Answer { answer } => app.answer(answer),
         .Setting { index } => app.click_setting(index),
-        .Set { index, value } => app.set_setting(index, value),
+        .Set { index, value } => app.set_row(index, value),
+        .Reset { index } => app.reset_row(index),
     }
 }
 

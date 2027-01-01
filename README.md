@@ -23,10 +23,11 @@ the shortcuts you already know: Ctrl+S saves, Ctrl+Z undoes, Ctrl+F finds.
 - Find and replace in a file, or find in a whole folder, also by whole word or regular expression
 - Type in several places at once: Ctrl+E selects the next same word
 - See which lines are new, changed or gone since git last had them
-- Change the settings and every shortcut on a page in nib itself
+- Change colors, layout, editing and every shortcut on a settings page in nib itself
 - Get unsaved text back after a crash, and a question before nib overwrites what another program saved
 
-Code has no colours. Keywords are bold and comments are dimmed, on a dark theme or a light one.
+Code has no colours unless you turn them on: keywords are bold and comments are dimmed. There are four themes,
+and you can change every color in them.
 
 | Two files side by side | Find in a folder |
 |---|---|
@@ -74,13 +75,18 @@ The [guide](docs/guide.md) has all shortcuts, the settings and the known limits.
 nib reads `~/.config/nib/config.toml`. Everything in it is optional:
 
 ```toml
-theme = "ink"        # ink, paper or system
-wrap = false
-auto_close = false   # type the closing bracket or quote too
+theme = "ink"        # ink, paper, slate, contrast or system
+code_colors = false
+auto_save = "off"    # off, pause or leave
+
+[files.md]
+wrap = true
 
 [keys]
 save = "ctrl+s"
 ```
+
+The [guide](docs/guide.md#settings) lists them all.
 
 ## Contributing
 

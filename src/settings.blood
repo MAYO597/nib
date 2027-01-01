@@ -2,36 +2,66 @@
 /// settings file first, and then nib goes by what that file says.
 namespace nib
 
-/// The page covers the text while it is `open`. `picked` is the setting the keys are for, and `top`
-/// the first row in sight.
-@derive(Copy, std.Default)
+/// What the picked row takes the next keys for.
+@derive(Copy, Eq, Show)
+pub enum Taking { Nothing, Keys, Color }
+
+/// The page covers the text while it is `open`. `picked` is the row the keys are for, and `top` the first
+/// row in sight.
 pub struct Settings {
     pub open: bool = false
+    /// It is about files like the current one instead of all files.
+    pub own: bool = false
     pub picked: u64 = 0
     pub top: u64 = 0
-    /// The next key press becomes the picked shortcut.
-    pub taking: bool = false
+    pub taking: Taking = .Nothing
+    /// The colour that is being typed.
+    pub typed: Field = Field {}
 }
 
-/// The settings above the shortcuts: the name in the file, and the one on the page.
-priv fn plain_settings() -> Vec<(str, str)> {
-    [
-        ("theme", "Theme"), ("mouse", "Mouse"), ("line_numbers", "Line numbers"), ("wrap", "Wrap long lines"),
-        ("tab", "Tab width"), ("auto_close", "Close brackets and quotes"), ("clean_on_save", "Clean up when saving"),
-    ]
+priv enum PageRow {
+    Blank
+    Heading { text: str }
+    /// For which files the page is.
+    Scope
+    Plain { spec: u64 }
+    Color { name: str, label: str }
+    Shortcut { key: u64 }
 }
 
-@derive(Copy)
-priv enum PageRow { Blank, Heading, Item { index: u64 } }
+/// Whether the row does something.
+priv fn PageRow.takes_keys(r: PageRow) -> bool { !(r is .Blank | .Heading { .. }) }
 
-/// The rows of the page: the plain settings, and then the shortcuts in the order of `Config.keys`.
+/// The kind of file the page can be about, or `""` when the current text has no file.
+priv fn App.page_kind(app: App) -> str { if app.file().path.is_empty() { "" } else { file_kind(app.file().name) } }
+
+/// The rows of the page: the settings by what they are about, the colours, and then the shortcuts.
 priv fn App.page_rows(app: App) -> Vec<PageRow> {
-    let plain = plain_settings().len()
-    let rows: Vec<PageRow> = [PageRow.Item { index: i } for i in 0..plain]
-    rows.push(.Blank)
-    rows.push(.Heading)
-    for i in 0..app.config.keys.len() { rows.push(.Item { index: plain + i }) }
+    let rows: Vec<PageRow> = []
+    if !app.page_kind().is_empty() { rows.push(.Scope) }
+    let parts: [(Part, str); 5] = [
+        (.Look, "Look"), (.Editing, "Editing"), (.Files, "Files"), (.Screen, "Mouse and window"), (.Buttons, "Buttons in the bottom bar"),
+    ]
+    for (part, text) in parts {
+        let first = true
+        for i in 0..app.config.specs.len() {
+            if app.config.specs[i].part != part || (app.settings.own && !app.config.specs[i].per_file) { continue }
+            if first { add_heading(mut rows, text) }
+            first = false
+            rows.push(.Plain { spec: i })
+        }
+    }
+    if app.settings.own { return rows }
+    add_heading(mut rows, "Colors of ${app.theme.name()}")
+    for (name, label) in color_names() { rows.push(.Color { name: name.clone(), label: label.clone() }) }
+    add_heading(mut rows, "Shortcuts")
+    for i in 0..app.config.keys.len() { rows.push(.Shortcut { key: i }) }
     rows
+}
+
+priv fn add_heading(mut rows: Vec<PageRow>, text: str) {
+    if !rows.is_empty() { rows.push(.Blank) }
+    rows.push(.Heading { text: text.clone() })
 }
 
 /// How many rows are in sight, below the title.
@@ -44,13 +74,18 @@ pub fn App.toggle_settings(mut app: App) {
     }
     if !(app.find_rows is .Closed) { app.close_search() }
     app.settings = Settings { open: true }
+    app.pick_setting(0, true)
 }
 
 // Keys
 
 /// A key press on the page.
 pub fn App.key_settings(mut app: App, chord: Chord) needs { std.sys.Fs, Clipboard } {
-    if app.settings.taking { return app.take_shortcut(chord) }
+    match app.settings.taking {
+        .Keys => return app.take_shortcut(chord),
+        .Color => return app.key_color(chord),
+        .Nothing => {},
+    }
     if app.config.command(chord) is .Some(command) {
         // The text is out of sight, so nothing may change it.
         if works_in_search(command) && !(command is .Paste | .Undo | .Redo) { app.run(command) }
@@ -60,90 +95,195 @@ pub fn App.key_settings(mut app: App, chord: Chord) needs { std.sys.Fs, Clipboar
     let picked = app.settings.picked
     let page = std.num.max<u64>(app.page_room(), 1)
     match key_of(chord.code) {
-        .Up => app.pick_setting(less(picked, 1)),
-        .Down => app.pick_setting(picked + 1),
-        .PageUp => app.pick_setting(less(picked, page)),
-        .PageDown => app.pick_setting(picked + page),
-        .Home => app.pick_setting(0),
-        .End => app.pick_setting(std.u64.MAX),
+        .Up => app.pick_setting(less(picked, 1), false),
+        .Down => app.pick_setting(picked + 1, true),
+        .PageUp => app.pick_setting(less(picked, page), false),
+        .PageDown => app.pick_setting(picked + page, true),
+        .Home => app.pick_setting(0, true),
+        .End => app.pick_setting(std.u64.MAX, false),
+        .Tab => app.pick_part((chord.mods & terminal.MOD_SHIFT) == 0),
         .Left => app.step_setting(false),
         .Right => app.step_setting(true),
+        .Delete | .Backspace => app.reset_row(picked),
         .Enter => app.use_setting(),
         .Text { text } if text == " " => app.use_setting(),
         _ => {},
     }
 }
 
-/// Goes to setting `index`, or the last one, and brings it into sight.
-priv fn App.pick_setting(mut app: App, index: u64) {
+/// Goes to row `index`, or the next one that way that does something, and brings it into sight.
+priv fn App.pick_setting(mut app: App, index: u64, down: bool) {
     let rows = app.page_rows()
-    let plain = plain_settings().len()
-    app.settings.picked = std.num.min<u64>(index, plain + app.config.keys.len() - 1)
-    let at: u64 = 0
-    for i in 0..rows.len() { if rows[i] is .Item { index } && index == app.settings.picked { at = i } }
+    let at = std.num.min<u64>(index, rows.len() - 1)
+    while !rows[at].takes_keys() && (if down { at + 1 < rows.len() } else { at > 0 }) { at = if down { at + 1 } else { at - 1 } }
+    // Only headings that way.
+    if !rows[at].takes_keys() { return }
+    app.settings.picked = at
     let room = app.page_room()
-    // On the way up, the heading above the first shortcut comes along.
+    // On the way up, the heading above the first setting of a part comes along.
     if at < app.settings.top + 2 { app.settings.top = less(at, 2) }
     if at >= app.settings.top + room { app.settings.top = less(at + 1, room) }
 }
 
+/// Goes to the first setting under the next heading, or under the one before.
+priv fn App.pick_part(mut app: App, down: bool) {
+    let rows = app.page_rows()
+    let picked = app.settings.picked
+    let found: Option<u64> = .None
+    for i in 0..rows.len() {
+        if !(rows[i] is .Heading { .. }) { continue }
+        if down && i > picked && found.is_none() { found = .Some(i) }
+        if !down && i + 1 < picked { found = .Some(i) }
+    }
+    app.pick_setting(found ?? (if down { picked } else { 0 }), true)
+    // The whole part comes into sight, as far as it fits.
+    if found is .Some(at) { app.settings.top = at }
+}
+
 /// Takes the value before or after the current one, if there is one.
 priv fn App.step_setting(mut app: App, forward: bool) needs { std.sys.Fs } {
-    let plain = plain_settings()
     let index = app.settings.picked
-    if index >= plain.len() { return }
-    let (now, count) = app.value_of(plain[index].0)
-    if forward && now + 1 < count { app.set_setting(index, now + 1) }
-    if !forward && now > 0 { app.set_setting(index, now - 1) }
+    let (values, now) = app.choices(app.page_rows()[index])
+    if forward && now + 1 < values.len() { app.set_row(index, now + 1) }
+    if !forward && now > 0 { app.set_row(index, now - 1) }
 }
 
-/// Enter: the next value, or a new shortcut.
+/// Enter: the next value, another colour or a new shortcut.
 priv fn App.use_setting(mut app: App) needs { std.sys.Fs } {
-    let plain = plain_settings()
     let index = app.settings.picked
-    if index >= plain.len() {
-        app.settings.taking = true
-        return
-    }
-    let (now, count) = app.value_of(plain[index].0)
-    app.set_setting(index, (now + 1) % count)
+    let rows = app.page_rows()
+    let (values, now) = app.choices(rows[index])
+    if values.is_empty() { app.start_taking(rows[index]) } else { app.set_row(index, (now + 1) % values.len()) }
 }
 
-/// Which of its values a plain setting has, and how many there are.
-priv fn App.value_of(app: App, name: str) -> (u64, u64) {
-    let values = values_of(name)
-    let value = app.config.value(name)
-    for i in 0..values.len() { if values[i] == value { return (i, values.len()) } }
-    (0, values.len())
+/// Waits for the keys of a shortcut or for a colour.
+priv fn App.start_taking(mut app: App, row: PageRow) {
+    match row {
+        .Shortcut { .. } => app.settings.taking = .Keys,
+        .Color { name, .. } => {
+            let text = show_color(app.config.palette(app.theme).get(name))
+            app.settings.taking = .Color
+            app.settings.typed = Field { at: text.len(), text, fresh: true }
+        },
+        _ => {},
+    }
+}
+
+/// The values a row offers, and which one it has. None for a colour or a shortcut.
+priv fn App.choices(app: App, row: PageRow) -> (Vec<str>, u64) {
+    match row {
+        .Scope => {
+            let kind = app.page_kind()
+            let one = if app.file().name.contains(".") { "*.$kind" } else { kind }
+            (["all files", one], if app.settings.own { 1 } else { 0 })
+        },
+        .Plain { spec } => {
+            let spec = app.config.specs[spec]
+            let value = if app.settings.own { app.config.own_value(spec.setting, app.page_kind()) ?? spec.value.clone() } else { spec.value.clone() }
+            let values: Vec<str> = if spec.offers.is_empty() && spec.kind is .Number { least, most } { ["$i" for i in least..most + 1] } else { spec.offers.clone() }
+            for i in 0..values.len() { if values[i] == value { return (values, i) } }
+            // A number from the settings file that the page does not offer.
+            values.push(value)
+            let last = values.len() - 1
+            (values, last)
+        },
+        _ => ([], 0),
+    }
 }
 
 // Clicks
 
-/// A click on the row of setting `index`.
+/// A click on row `index`.
 pub fn App.click_setting(mut app: App, index: u64) {
-    app.pick_setting(index)
-    app.settings.taking = index >= plain_settings().len()
+    app.pick_setting(index, true)
+    app.start_taking(app.page_rows()[index])
 }
 
 pub fn App.scroll_settings(mut app: App, down: bool) {
-    app.settings.top = if down { app.settings.top + 3 } else { less(app.settings.top, 3) }
+    let lines = app.config.number(.WheelLines)
+    app.settings.top = if down { app.settings.top + lines } else { less(app.settings.top, lines) }
 }
 
 // Changes
 
-/// Gives a plain setting value number `value`.
-pub fn App.set_setting(mut app: App, index: u64, value: u64) needs { std.sys.Fs } {
+/// Where a plain setting is in the settings file.
+priv fn App.path_of(app: App, spec: u64) -> str {
+    let key = app.config.specs[spec].key.clone()
+    if !app.settings.own { return key }
+    let kind = app.page_kind()
+    "files.${if toml.is_valid_bare_key(kind) { kind } else { toml.format_toml_string(kind) }}.$key"
+}
+
+/// Gives the setting in row `index` its value number `value`.
+pub fn App.set_row(mut app: App, index: u64, value: u64) needs { std.sys.Fs } {
     app.settings.picked = index
-    let name = plain_settings()[index].0.clone()
-    let raw = values_of(name)[value].clone()
-    if name == "theme" { raw = toml.format_toml_string(raw) }
-    if app.write_setting(name, raw) && name == "mouse" { app.message = "Counts from the next start" }
+    let row = app.page_rows()[index].clone()
+    let (values, _) = app.choices(row)
+    match row {
+        .Scope => {
+            app.settings.own = value == 1
+            app.settings.top = 0
+        },
+        .Plain { spec } => {
+            let raw = app.config.specs[spec].raw(values[value])
+            if app.write_setting(app.path_of(spec), .Some(raw)) && app.config.specs[spec].later { app.message = "Counts from the next start" }
+        },
+        _ => {},
+    }
+}
+
+/// Whether the settings file has something for this row that can go: a colour, or a value for one kind of
+/// file.
+priv fn App.can_reset(app: App, row: PageRow) -> bool {
+    match row {
+        .Plain { spec } => app.settings.own && app.config.own_value(app.config.specs[spec].setting, app.page_kind()).is_some(),
+        .Color { name, .. } => app.config.tint(app.theme, name).is_some(),
+        _ => false,
+    }
+}
+
+pub fn App.reset_row(mut app: App, index: u64) needs { std.sys.Fs } {
+    app.settings.picked = index
+    let row = app.page_rows()[index].clone()
+    if !app.can_reset(row) { return }
+    let path = match row {
+        .Plain { spec } => app.path_of(spec),
+        .Color { name, .. } => app.path_of_color(name),
+        _ => return,
+    }
+    let _ = app.write_setting(path, .None)
+}
+
+priv fn App.path_of_color(app: App, name: str) -> str { "colors.${app.theme.name()}.$name" }
+
+/// A key while a colour is typed. Without a colour, Enter goes back to the one of the theme.
+priv fn App.key_color(mut app: App, chord: Chord) needs { std.sys.Fs, Clipboard } {
+    if app.config.command(chord) == .Some(.Paste) { return app.paste_clipboard() }
+    if !(key_of(chord.code) is .Enter) {
+        let typed = (chord.mods & (terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SUPER)) == 0
+        let _ = app.settings.typed.key(key_of(chord.code), typed)
+        return
+    }
+    let index = app.settings.picked
+    let text = app.settings.typed.text.trim().clone()
+    let .Color { name, .. } = app.page_rows()[index].clone() else { return }
+    if text.is_empty() {
+        app.settings.taking = .Nothing
+        return app.reset_row(index)
+    }
+    let .Some(color) = read_color(text) else {
+        app.message = "Type a color such as #1f1e1b"
+        return
+    }
+    app.settings.taking = .Nothing
+    let raw = toml.format_toml_string(show_color(terminal.hex_color(color)))
+    let _ = app.write_setting(app.path_of_color(name), .Some(raw))
 }
 
 /// Makes `chord` the picked shortcut, unless it does something else already.
 priv fn App.take_shortcut(mut app: App, chord: Chord) needs { std.sys.Fs } {
-    app.settings.taking = false
-    let index = app.settings.picked - plain_settings().len()
+    app.settings.taking = .Nothing
+    let .Shortcut { key: index } = app.page_rows()[app.settings.picked].clone() else { return }
     let keys = chord.spell()
     if Chord.parse(keys) != .Some(chord) {
         app.message = "Use Ctrl or Alt with a letter, or a function key"
@@ -158,12 +298,12 @@ priv fn App.take_shortcut(mut app: App, chord: Chord) needs { std.sys.Fs } {
         return
     }
     let name = app.config.keys[index].name.clone()
-    let _ = app.write_setting("keys.$name", toml.format_toml_string(keys))
+    let _ = app.write_setting("keys.$name", .Some(toml.format_toml_string(keys)))
 }
 
-/// Writes one setting to the settings file and goes by that file from now on. A file with a mistake
-/// stays as it is. `false` when nothing changed, and the bottom bar says why.
-priv fn App.write_setting(mut app: App, path: str, raw: str) -> bool needs { std.sys.Fs } {
+/// Writes one setting to the settings file, or takes it out when `raw` is `None`, and goes by that file
+/// from now on. A file with a mistake stays as it is. `false` when nothing changed, and the bottom bar says why.
+priv fn App.write_setting(mut app: App, path: str, raw: Option<str>) -> bool needs { std.sys.Fs } {
     let file = app.config_path.clone()
     if file.is_empty() {
         app.message = "Not saved: there is no home folder"
@@ -185,9 +325,10 @@ priv fn App.write_setting(mut app: App, path: str, raw: str) -> bool needs { std
         app.message = "Not saved. $mistake"
         return false
     }
-    let text = (try toml.set_value(old, path, raw)).ok() ?? ""
+    let changed = if raw is .Some(value) { (try toml.set_value(old, path, value)).ok() } else { (try toml.delete_path(old, path)).ok() }
+    let text = changed ?? ""
     let config = Config.parse(text)
-    if text.is_empty() || !config.problem.is_empty() {
+    if changed.is_none() || !config.problem.is_empty() {
         app.message = "Not saved: change config.toml by hand"
         return false
     }
@@ -200,11 +341,12 @@ priv fn App.write_setting(mut app: App, path: str, raw: str) -> bool needs { std
             return false
         },
     }
-    // The shortcut to wrap lines lasts until nib quits.
-    if path != "wrap" { config.wrap = app.config.wrap }
     app.config = config
+    // The shortcut to wrap lines lasts until nib quits, or until the setting changes.
+    if path == "wrap" || path.ends_with(".wrap") { app.wrap_now = .None }
     if path == "theme" { app.flipped = false }
     app.follow_theme()
+    app.grow_tree()
     if app.tab_of(file).is_some() { app.check_disk() }
     app.follow_cursor()
     true
@@ -216,13 +358,13 @@ priv const VALUE_X: u64 = 30
 
 pub fn App.draw_settings(mut app: App, mut g: terminal.Grid, c: Palette) {
     let p = app.places()
-    let x = p.side
-    let width = less(app.cols, x)
+    let x = p.left
+    let width = p.right - x
     for i in 0..p.height {
         fill(mut g, x, TEXT_Y + i, width, pen(c.ink, c.back))
         app.zones.push(Zone { x, y: TEXT_Y + i, width, action: .Page })
     }
-    let close_x = less(app.cols, button_width("close", "") + 1)
+    let close_x = less(p.right, button_width("close", "") + 1)
     let title = "Settings"
     put(mut g, x + 2, TEXT_Y, less(close_x, x + 3), title, bold(c.ink, c.back))
     let path_x = x + 4 + title.len()
@@ -238,54 +380,101 @@ pub fn App.draw_settings(mut app: App, mut g: terminal.Grid, c: Palette) {
         let y = TEXT_Y + 2 + i - top
         match rows[i] {
             .Blank => {},
-            .Heading => put(mut g, x + 2, y, less(width, 4), "Shortcuts", bold(c.ink, c.back)),
-            .Item { index } => app.draw_setting(mut g, c, index, x, y, width),
+            .Heading { text } => put(mut g, x + 2, y, less(width, 4), text, bold(c.ink, c.back)),
+            _ => app.draw_setting(mut g, c, rows[i], i, x, y, width),
         }
     }
-    let edge = less(app.cols, 2)
+    let edge = less(p.right, 2)
     if top > 0 && room > 0 { put(mut g, edge, TEXT_Y + 2, 1, "↑", pen(c.dim, c.back)) }
     if end < rows.len() && room > 0 { put(mut g, edge, TEXT_Y + 1 + room, 1, "↓", pen(c.dim, c.back)) }
 }
 
-/// Draws setting `index` in the `width` columns from `x` on. The row ends before the scroll arrows.
-priv fn App.draw_setting(mut app: App, mut g: terminal.Grid, c: Palette, index: u64, x: u64, y: u64, width: u64) {
+priv fn App.row_label(app: App, row: PageRow) -> str {
+    match row {
+        .Scope => "Settings for",
+        .Plain { spec } => app.config.specs[spec].label.clone(),
+        .Color { label, .. } => label.clone(),
+        .Shortcut { key } => app.config.keys[key].command.label(),
+        .Blank | .Heading { .. } => "",
+    }
+}
+
+/// Draws row `index` in the `width` columns from `x` on. It ends before the scroll arrows.
+priv fn App.draw_setting(mut app: App, mut g: terminal.Grid, c: Palette, row: PageRow, index: u64, x: u64, y: u64, width: u64) {
     let picked = index == app.settings.picked
-    let row = less(width, 3)
-    let back = if picked { c.hover } else { app.back_at(c, x, y, row) }
-    let plain = plain_settings()
-    let label = if index < plain.len() { plain[index].1.clone() } else { app.config.keys[index - plain.len()].command.label() }
+    let room = less(width, 3)
+    let back = if picked { c.hover } else { app.back_at(c, x, y, room) }
     // In a narrow window the values come closer to the names.
-    let at = x + std.num.clamp<u64>(less(row, 21), 12, VALUE_X)
-    fill(mut g, x, y, row, pen(c.ink, back))
-    put(mut g, x + 2, y, less(at, x + 3), label, if picked { bold(c.ink, back) } else { pen(c.ink, back) })
-    app.zones.push(Zone { x, y, width: row, action: .Setting { index } })
-    if index >= plain.len() {
-        if picked && app.settings.taking {
-            put(mut g, at, y, less(x + row, at), " press the new keys ", pen(c.back, c.ink))
-            return
+    let at = x + std.num.clamp<u64>(less(room, 21), 12, VALUE_X)
+    fill(mut g, x, y, room, pen(c.ink, back))
+    put(mut g, x + 2, y, less(at, x + 3), app.row_label(row), if picked { bold(c.ink, back) } else { pen(c.ink, back) })
+    app.zones.push(Zone { x, y, width: room, action: .Setting { index } })
+    let end = x + room
+    if app.can_reset(row) {
+        let size = button_width("reset", "")
+        // Without room for the button there is still the Delete key.
+        if at + 20 + size < end {
+            end -= size + 1
+            let _ = app.draw_value(mut g, c, end, y, "reset", false, back, .Reset { index })
         }
-        let keys = app.config.hint(app.config.keys[index - plain.len()].command)
-        put(mut g, at + 1, y, less(x + row, at + 1), if keys.is_empty() { "none" } else { keys }, pen(c.dim, back))
+    }
+    match row {
+        .Color { name, .. } => app.draw_color(mut g, c, name, picked, at, y, less(end, at), back),
+        .Shortcut { key } => if picked && app.settings.taking is .Keys {
+            put(mut g, at, y, less(end, at), " press the new keys ", pen(c.back, c.ink))
+        } else {
+            let keys = app.config.hint(app.config.keys[key].command)
+            put(mut g, at + 1, y, less(end, at + 1), if keys.is_empty() { "none" } else { keys }, pen(c.dim, back))
+        },
+        _ => app.draw_choices(mut g, c, row, index, at, y, less(end, at), back),
+    }
+}
+
+/// Draws a colour and its code, or the code that is being typed.
+priv fn App.draw_color(app: App, mut g: terminal.Grid, c: Palette, name: str, picked: bool, x: u64, y: u64, room: u64, back: terminal.Color) {
+    let color = c.get(name)
+    if room < 4 { return }
+    fill(mut g, x + 1, y, 2, pen(color, color))
+    if !picked || !(app.settings.taking is .Color) {
+        put(mut g, x + 4, y, room - 4, show_color(color), pen(c.dim, back))
         return
     }
-    let name = plain[index].0.clone()
-    let (now, count) = app.value_of(name)
-    if name == "tab" {
-        // At an end the button is there, but does nothing.
-        let fewer = app.draw_value(mut g, c, at, y, "−", false, back, .Set { index, value: less(now, 1) })
-        put(mut g, fewer, y, 2, app.config.value(name), bold(c.ink, back))
-        let _ = app.draw_value(mut g, c, fewer + 2, y, "+", false, back, .Set { index, value: std.num.min<u64>(now + 1, count - 1) })
-        return
-    }
-    for i in 0..count {
-        let value = values_of(name)[i].clone()
-        let shown = match value {
+    let typed = app.settings.typed
+    put(mut g, x + 4, y, room - 4, typed.text, if typed.fresh { pen(c.back, c.ink) } else { pen(c.ink, back) })
+    let caret = x + 4 + printable(typed.text[0..typed.at].clone()).str_width()
+    terminal.set_cursor(mut g, std.num.min<u64>(caret, x + room - 1), y, true)
+}
+
+/// Draws the values of a row: all of them, or only the current one between two buttons when they are many
+/// or do not fit in `room` columns.
+priv fn App.draw_choices(mut app: App, mut g: terminal.Grid, c: Palette, row: PageRow, index: u64, x: u64, y: u64, room: u64, back: terminal.Color) {
+    let (values, now) = app.choices(row)
+    let count = values.len()
+    let number = row is .Plain { spec } && app.config.specs[spec].offers.is_empty()
+    let off = row is .Plain { spec } && app.config.specs[spec].setting is .Ruler
+    let shown: Vec<str> = []
+    let total: u64 = 0
+    let widest: u64 = 0
+    for value in values {
+        let label = match value {
             "true" => "on",
             "false" => "off",
-            _ => value,
+            "0" if off => "off",
+            _ => value.clone(),
         }
-        at = app.draw_value(mut g, c, at, y, shown, i == now, back, .Set { index, value: i })
+        total += button_width(label, "") + 1
+        widest = std.num.max<u64>(widest, label.str_width())
+        shown.push(label)
     }
+    let at = x
+    if !number && total <= room + 1 {
+        for i in 0..count { at = app.draw_value(mut g, c, at, y, shown[i], i == now, back, .Set { index, value: i }) }
+        return
+    }
+    // At an end the button is there, but does nothing.
+    at = app.draw_value(mut g, c, at, y, if number { "−" } else { "‹" }, false, back, .Set { index, value: less(now, 1) })
+    put(mut g, at, y, widest, shown[now], bold(c.ink, back))
+    let _ = app.draw_value(mut g, c, at + widest, y, if number { "+" } else { "›" }, false, back, .Set { index, value: std.num.min<u64>(now + 1, count - 1) })
 }
 
 /// Draws a value to click on, solid when it is the current one. Returns where the next one goes.
