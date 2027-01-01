@@ -211,6 +211,8 @@ priv fn edit(mut app: App, spots: Vec<Option<(u64, u64)>>, keys: i32) -> Ended
     }
     let size = host.size()
     let caps = terminal.caps_from_env()
+    // Windows' consoles show every color, but not all of them say so in the environment.
+    if std.os.windows() && !(caps.color is .Mono) { caps.color = .Truecolor }
     let screen = terminal.Screen.from_caps(caps, ui.tokens.Theme.Dark, size.ws_col, size.ws_row)
     app.resize(size.ws_col.to_u64(), size.ws_row.to_u64())
     if !spots.is_empty() { app.panel = app.starts_with_panel() }
