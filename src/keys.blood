@@ -87,17 +87,6 @@ pub fn App.calm_down(mut app: App) {
     if app.file().changed || app.message != "Saved" { app.message = "" }
 }
 
-pub fn works_in_search(command: Command) -> bool {
-    match command {
-        .Save | .Find | .Replace | .Undo | .Redo | .Files | .Paste | .Quit
-            | .Open | .New | .SaveAs | .GoTo | .FindInFolder | .Wrap | .Tree | .Split | .OtherSide
-            | .Rename | .Trash | .Settings | .Commands | .GoToFile | .Recent | .Symbols | .Bookmark | .NextBookmark
-            | .Bookmarks | .Fold | .FoldAll | .Record | .Play | .Encoding | .Preview => true,
-        .Cut | .Copy | .Duplicate | .Delete | .SelectAll | .Comment | .SelectNext | .Bracket | .Complete
-            | .Columns | .Sort | .Upper | .Lower | .Join | .Snippets | .Spelling => false,
-    }
-}
-
 /// Alt with a number or with Left or Right goes to a tab. In find, C, W and R change how to look and A
 /// replaces all.
 pub fn App.key_alt(mut app: App, code: u32) -> bool {

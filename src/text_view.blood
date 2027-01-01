@@ -1,0 +1,221 @@
+/// Drawing the text of a file: its characters, the margin with the line numbers, and the cursors.
+namespace nib
+
+/// What decides how the text of a tab looks, apart from the text itself.
+priv struct Look {
+    tab: u64, places: Places, frame: Frame, style: Style
+    /// The cursor is in this tab, and not in a field.
+    active: bool, cursor: bool
+    /// The terminal draws the main cursor, so the others are underlined.
+    thin: bool
+    /// Code is in color.
+    colored: bool
+    sels: Vec<Sel>
+    /// The brackets that belong together.
+    pair: Option<(u64, u64)>
+    solid: terminal.Style, selected: terminal.Style
+}
+
+/// Draws the text of tab `b`: the current one, or the one on the other side, without a cursor.
+pub fn App.draw_text(mut app: App, mut g: terminal.Grid, c: Palette, b: u64) {
+    let active = b == app.current
+    let solid = pen(c.back, c.ink)
+    let look = Look {
+        tab: b, places: app.places_of(b), frame: app.frame_of(b), style: app.style(b), active,
+        cursor: active && app.focus is .Text, thin: app.uses_terminal_caret(), colored: app.config.is_on(.CodeColors),
+        sels: app.buffers[b].selections().0,
+        pair: if active && !app.buffers[b].has_selection() { app.buffers[b].bracket_pair() } else { .None },
+        solid, selected: if active { solid } else { pen(c.ink, c.hit) },
+    }
+    app.buffers[b].mark_lines()
+    let row = app.buffers[b].top
+    let y: u64 = 0
+    while y < look.places.height && row.line < app.buffers[b].line_count() {
+        y += app.draw_line(mut g, c, look, row, y)
+        row = Row { line: app.buffers[b].line_below(row.line) ?? app.buffers[b].line_count(), sub: 0 }
+    }
+    for i in y..look.places.height { app.draw_ruler(mut g, c, look, i) }
+}
+
+/// The line of the ruler at row `y` of the text, which the text covers where it is longer.
+priv fn App.draw_ruler(app: App, mut g: terminal.Grid, c: Palette, look: Look, y: u64) {
+    let p = look.places
+    let left = app.buffers[look.tab].left
+    let at = look.style.ruler
+    if at == 0 || at < left || at - left >= p.text_width || y >= p.height { return }
+    put(mut g, p.text_x + at - left, TEXT_Y + y, 1, "▏", pen(c.line, c.back))
+}
+
+/// Whether the terminal's own cursor shows where the text goes, because the settings ask for a shape or a
+/// blink that a drawn cell cannot have.
+priv fn App.uses_terminal_caret(app: App) -> bool { app.config.value(.Cursor) != "block" || app.config.is_on(.CursorBlink) }
+
+/// Whether that cursor is in sight now. Later ones, such as that of a prompt, take its place.
+pub fn App.shows_caret(app: App) -> bool { app.uses_terminal_caret() && app.focus is .Text && app.menu.is_none() }
+
+/// The shape of the terminal's cursor: a bar in fields, and as the settings say in the text.
+pub fn App.caret_shape(app: App) -> terminal.CursorShape {
+    if app.wants.is_some() || !(app.focus is .Text) || app.settings.open { return .Bar }
+    let blink = app.config.is_on(.CursorBlink)
+    match app.config.value(.Cursor) {
+        "bar" => if blink { .BarBlink } else { .Bar },
+        "underline" => if blink { .UnderlineBlink } else { .Underline },
+        _ => if blink { .BlockBlink } else { .Block },
+    }
+}
+
+/// Draws the line of `row` from that row on, at row `y` of the text. Returns how many rows it takes.
+priv fn App.draw_line(mut app: App, mut g: terminal.Grid, colors: Palette, look: Look, row: Row, y: u64) -> u64 {
+    let b = look.tab
+    let glyphs: Vec<Glyph> = []
+    let spans: Vec<Span> = []
+    let rows = app.buffers[b].layout(row.line, look.frame, mut glyphs) - row.sub
+    app.buffers[b].paint(row.line, mut spans)
+    let start = app.buffers[b].line_start(row.line)
+    let end = app.buffers[b].line_end(row.line)
+    let caret = app.buffers[b].caret
+    let here = look.active && caret >= start && caret <= end && app.config.is_on(.CurrentLine)
+    let c = if here { Palette { back: colors.hover, ..colors } } else { colors }
+    for i in y..std.num.min<u64>(y + rows, look.places.height) {
+        let p = look.places
+        if here { fill(mut g, p.x, TEXT_Y + i, p.text_x + p.text_width - p.x, pen(c.ink, c.back)) }
+        app.draw_ruler(mut g, c, look, i)
+    }
+    app.draw_margin(mut g, c, look, row, y, rows)
+    let mistakes = app.mistakes_in(b, row.line)
+    let finding = look.active && !(app.find_rows is .Closed)
+    let hit = if finding { first_hit(app.search.hits, start) } else { app.search.hits.len() }
+    let near: Vec<Sel> = []
+    for s in look.sels { if s.start() <= end && s.end() >= start { near.push(s) } }
+    let span: u64 = 0
+    // Where the cursor goes after the last character.
+    let after = Glyph { start: end, end, row: 0, col: 0, width: 1, shape: .Tab }
+    for glyph in glyphs {
+        after.row = glyph.row
+        after.col = glyph.col + glyph.width
+        while span < spans.len() && start + spans[span].end <= glyph.start { span += 1 }
+        while hit < app.search.hits.len() && app.search.hits[hit].to <= glyph.start { hit += 1 }
+        let style = pen(if glyph.shape is .Dot { c.dim } else { c.ink }, c.back)
+        if span < spans.len() && start + spans[span].start <= glyph.start {
+            let ink = if look.colored { spans[span].hue.color(c) } else { c.ink }
+            style = match spans[span].weight {
+                .Bold => bold(ink, c.back),
+                .Dim => pen(c.dim, c.back),
+                .Plain => if glyph.shape is .Dot { style } else { pen(ink, c.back) },
+            }
+        }
+        for place in mistakes {
+            if glyph.start >= place.from && glyph.start < place.to { style = terminal.style_full(c.red, style.bg, terminal.attr_with(style.attr, terminal.ATTR_UNDERLINE)) }
+        }
+        if hit < app.search.hits.len() && app.search.hits[hit].from < glyph.end {
+            style = if hit == app.search.hit { look.solid } else { pen(c.ink, c.hit) }
+        }
+        if look.pair is .Some((one, two)) && (glyph.start == one || glyph.start == two) { style = pen(c.ink, c.hit) }
+        style = app.selected_style(c, look, near, glyph, start) ?? style
+        if look.active && glyph.start == caret { app.note_caret(look.places, glyph.row, glyph.col, y, row.sub) }
+        app.draw_glyph(mut g, c, look, glyph, y, row.sub, style)
+    }
+    if app.selected_style(c, look, near, after, start) is .Some(style) {
+        app.draw_glyph(mut g, c, look, after, y, row.sub, style)
+    }
+    if look.active && caret == end { app.note_caret(look.places, after.row, after.col, y, row.sub) }
+    if app.buffers[b].fold_at(row.line) is .Some(fold) && y + after.row >= row.sub && y + after.row - row.sub < look.places.height {
+        let p = look.places
+        app.draw_fold(mut g, c, b, fold, p.text_x + less(after.col + 1, app.buffers[b].left), TEXT_Y + y + after.row - row.sub, p.text_x + p.text_width)
+    }
+    rows
+}
+
+/// How a character looks in one of the selections `near`, under a cursor, or where dragged text goes.
+/// The end of a line from `start` on, which has no width in the text, counts as its line break.
+priv fn App.selected_style(app: App, c: Palette, look: Look, near: Vec<Sel>, glyph: Glyph, start: u64) -> Option<terminal.Style> {
+    let style: Option<terminal.Style> = .None
+    let is_end = glyph.start == glyph.end
+    for s in near {
+        // Past the last character only the end of an empty line is shown as selected.
+        let covered = if is_end { s.end() > glyph.start && std.num.max<u64>(s.start(), start) == glyph.start } else { glyph.start >= s.start() && glyph.start < s.end() }
+        if s.anchor != s.caret && covered { style = .Some(look.selected) }
+        if !look.cursor || s.anchor != s.caret || glyph.start != s.caret { continue }
+        if !look.thin {
+            style = .Some(look.solid)
+        } else if s.caret != app.file().caret {
+            style = .Some(terminal.style_full(c.ink, c.back, terminal.ATTR_UNDERLINE))
+        }
+    }
+    if look.active && app.drag == (Drag.Text { to: .Some(glyph.start) }) { style = .Some(pen(c.back, c.amber)) }
+    style
+}
+
+/// The line number, the sign of a bookmark or else the mark of a line that git has otherwise, and the sign
+/// that folds or opens a block, as long as the pointer is there.
+priv fn App.draw_margin(mut app: App, mut g: terminal.Grid, c: Palette, look: Look, row: Row, y: u64, rows: u64) {
+    let p = look.places
+    if row.sub == 0 && p.numbers > 0 {
+        let number = "${row.line + 1}"
+        let here = look.active && row.line == app.file().line_of(app.file().caret)
+        let style = if here { bold(c.ink, c.back) } else { pen(c.dim, c.back) }
+        put(mut g, p.x + p.numbers - number.len(), TEXT_Y + y, p.numbers, number, style)
+    }
+    let x = p.x + p.numbers
+    if row.sub == 0 {
+        let folded = app.buffers[look.tab].fold_at(row.line).is_some()
+        let hovered = app.hovered(p.x, TEXT_Y + y, p.numbers + 2)
+        if hovered && (folded || app.buffers[look.tab].block_at(row.line).is_some()) {
+            put(mut g, x + 1, TEXT_Y + y, 1, if folded { "▸" } else { "▾" }, pen(c.ink, c.back))
+            app.zones.push(Zone { x: x + 1, y: TEXT_Y + y, width: 1, action: .Fold { tab: look.tab, line: row.line } })
+        }
+        if app.buffers[look.tab].bookmarks.contains(row.line) {
+            put(mut g, x, TEXT_Y + y, 1, "◆", pen(c.amber, c.back))
+            return
+        }
+    }
+    // A mark is beside every row of a wrapped line, but lines went missing below the last one.
+    let (sign, color, first): (str, terminal.Color, u64) = match app.buffers[look.tab].mark_at(row.line) {
+        .Same => return,
+        .Added => ("▎", c.ink, 0),
+        .Changed => ("▎", c.amber, 0),
+        .Removed => ("▁", c.red, rows - 1),
+    }
+    for i in first..rows {
+        if y + i < p.height { put(mut g, x, TEXT_Y + y + i, 1, sign, pen(color, c.back)) }
+    }
+}
+
+/// Remembers where the cursor is on the screen.
+priv fn App.note_caret(mut app: App, p: Places, row: u64, col: u64, y: u64, sub: u64) {
+    if row < sub || y + row - sub >= p.height { return }
+    app.caret_cell = .Some((p.text_x + less(col, app.file().left), TEXT_Y + y + row - sub))
+}
+
+/// Draws `glyph` of a line whose row `sub` is at row `y` of the text.
+priv fn App.draw_glyph(app: App, mut g: terminal.Grid, c: Palette, look: Look, glyph: Glyph, y: u64, sub: u64, style: terminal.Style) {
+    let (b, p) = (look.tab, look.places)
+    if glyph.row < sub || y + glyph.row - sub >= p.height { return }
+    let left = app.buffers[b].left
+    if glyph.col + glyph.width <= left { return }
+    let row = TEXT_Y + y + glyph.row - sub
+    let edge = p.text_x + p.text_width
+    let cut = glyph.col < left || p.text_x + glyph.col - left + glyph.width > edge
+    let x = p.text_x + less(glyph.col, left)
+    if x >= edge { return }
+    if glyph.shape is .Tab || cut {
+        let visible = glyph.width - less(left, glyph.col)
+        fill(mut g, x, row, std.num.min<u64>(visible, edge - x), style)
+        // The end of a line looks like a tab too, but is no character.
+        if look.style.show_blanks && glyph.shape is .Tab && glyph.start < glyph.end && glyph.col >= left {
+            put(mut g, x, row, 1, "→", faint(c, style))
+        }
+    } else if glyph.shape is .Dot {
+        put(mut g, x, row, 1, "·", style)
+    } else if look.style.show_blanks && glyph.end == glyph.start + 1 && app.buffers[b].text().byte(glyph.start) == ' ' {
+        put(mut g, x, row, 1, "·", faint(c, style))
+    } else if x + glyph.width <= g.cols && row < g.rows {
+        terminal.put_grapheme(mut g, x, row, app.buffers[b].text()[glyph.start..glyph.end], style)
+    }
+}
+
+/// The mark of a space or a tab that is otherwise drawn in `style`.
+priv fn faint(c: Palette, style: terminal.Style) -> terminal.Style {
+    let ink = if style.bg == c.ink { c.on_dim } else if style.bg == c.back { halfway(c.dim, c.back) } else { c.dim }
+    terminal.style_full(ink, style.bg, style.attr)
+}

@@ -46,14 +46,6 @@ pub enum Action {
 @derive(Copy, Eq, Show)
 pub struct Zone { pub x: u64, pub y: u64, pub width: u64, pub action: Action }
 
-/// The right-click menu of the text or of the files panel, or the one behind the `+` after the tabs.
-@derive(Copy, Eq, Show)
-pub enum MenuKind { Text, Files, Node }
-
-/// An open menu, and where it was opened.
-@derive(Copy, Eq, Show)
-pub struct Menu { pub x: u64, pub y: u64, pub kind: MenuKind }
-
 /// What moves along with the pointer while the button is down: the end of the selection, the selected
 /// text on its way to byte `to`, a block of columns from its first corner, or a tab.
 @derive(Copy, Eq, Show)
@@ -110,7 +102,7 @@ pub fn App.zone_at(app: App, x: u64, y: u64) -> Option<Zone> {
 }
 
 /// The tab whose text is at a cell: the current one, or the one on the other side of a split view.
-priv fn App.tab_under(app: App, x: u64, y: u64) -> Option<u64> {
+pub fn App.tab_under(app: App, x: u64, y: u64) -> Option<u64> {
     for tab in [app.current, app.other ?? app.current] {
         if tab != app.current && app.divider().is_none() { continue }
         let p = app.places_of(tab)
@@ -218,7 +210,7 @@ priv fn App.drag_tab(mut app: App, tab: u64, x: u64, y: u64) {
     }
 }
 
-priv fn App.put_cursor(mut app: App, x: u64, y: u64) {
+pub fn App.put_cursor(mut app: App, x: u64, y: u64) {
     let at = app.byte_under(x, y)
     app.move_cursor(at, false)
 }
@@ -274,37 +266,6 @@ priv fn App.wheel(mut app: App, down: bool, x: u64, y: u64) {
         let frame = app.frame_of(tab)
         app.buffers[tab].scroll(down, lines, frame)
     }
-}
-
-/// Opens the menu at the pointer. A click outside the selection moves the cursor there first, so
-/// the line commands act on the line that was clicked.
-priv fn App.open_menu(mut app: App, x: u64, y: u64) {
-    app.menu = .None
-    app.words.clear()
-    if app.asking.is_some() || app.wants.is_some() { return }
-    app.node = ""
-    if app.zone_at(x, y) is .Some(z) {
-        match z.action {
-            .Node { index } => app.node = app.nodes[index].path.clone(),
-            .File { index } => app.node = app.listed[index].path.clone(),
-            _ => return,
-        }
-        app.menu = .Some(Menu { x, y, kind: .Node })
-        return
-    }
-    let .Some(tab) = app.tab_under(x, y) else { return }
-    if tab != app.current { app.switch_side() }
-    app.buffers[app.current].single()
-    app.pressed = .None
-    let (from, to) = app.file().selection()
-    let (anchor, caret) = (app.file().anchor, app.file().caret)
-    app.focus = .Text
-    app.put_cursor(x, y)
-    let at = app.file().caret
-    if at >= from && at < to {
-        app.buffers[app.current].select(anchor, caret)
-    }
-    app.menu = .Some(Menu { x, y, kind: .Text })
 }
 
 priv fn App.act(mut app: App, action: Action) needs { std.sys.Fs, Clipboard } {

@@ -42,7 +42,7 @@ priv fn App.picks(app: App, wants: Wants) -> Vec<Entry> needs { std.sys.Fs } {
     match wants {
         .Command => for binding in app.config.keys {
             if binding.command is .Commands { continue }
-            rows.push(Entry { name: binding.command.label(), note: binding.chord.show_short(), take: .Run { command: binding.command } })
+            rows.push(Entry { name: binding.label.clone(), note: binding.chord.show_short(), take: .Run { command: binding.command } })
         },
         .File => for path in files_below(app.root, app.config.is_on(.HiddenFiles)).0 {
             rows.push(Entry { name: path_from(app.root, path), take: .Open { path: path.clone() } })

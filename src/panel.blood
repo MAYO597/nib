@@ -1,0 +1,128 @@
+/// Drawing the files panel: the files opened so far or the folder tree, and the logo below them.
+namespace nib
+
+@derive(Copy)
+priv enum PanelRow { Blank, Folder { index: u64 }, File { index: u64 }, Root, Up, Node { index: u64 } }
+
+/// The panel's rows: each folder in the order its first file was opened, then its files.
+priv fn App.panel_rows(app: App) -> Vec<PanelRow> {
+    let rows: Vec<PanelRow> = []
+    if app.tree {
+        rows.push(.Root)
+        if app.root != "/" { rows.push(.Up) }
+        for i in 0..app.nodes.len() { rows.push(.Node { index: i }) }
+        return rows
+    }
+    for i in 0..app.listed.len() {
+        let seen = false
+        for j in 0..i {
+            if app.listed[j].folder == app.listed[i].folder { seen = true }
+        }
+        if seen { continue }
+        if !rows.is_empty() { rows.push(.Blank) }
+        rows.push(.Folder { index: i })
+        for j in i..app.listed.len() {
+            if app.listed[j].folder == app.listed[i].folder { rows.push(.File { index: j }) }
+        }
+    }
+    rows
+}
+
+/// The open file stands out in the panel.
+priv fn name_style(c: Palette, back: terminal.Color, open: bool) -> terminal.Style {
+    if open { bold(c.ink, back) } else { pen(c.ink, back) }
+}
+
+/// The end of the path `folder` in `width` columns, from a `/` on: `…/labs/src`.
+pub fn fit_folder(folder: str, width: u64) -> str {
+    let text = printable(folder)
+    if text.str_width() <= width { return text }
+    let from: u64 = 0
+    while (try text.find_from("/", from + 1)).ok() is .Some(at) {
+        from = at
+        if text[from..text.len()].str_width() < width { return "…${text[from..text.len()]}" }
+    }
+    // Not even the last name fits, and its start says the most.
+    text[from..text.len()].clone()
+}
+
+pub fn App.draw_panel(mut app: App, mut g: terminal.Grid, c: Palette) {
+    let rows = app.panel_rows()
+    let height = app.places().height
+    let inner = app.panel_width() - 1
+    let left = if app.panel_on_right() { app.places().right + 1 } else { 0 }
+    app.panel_top = std.num.min<u64>(app.panel_top, less(rows.len(), height))
+    for y in TEXT_Y..TEXT_Y + height { fill(mut g, left, y, inner, pen(c.ink, c.back)) }
+    for i in app.panel_top..std.num.min<u64>(rows.len(), app.panel_top + height) {
+        let y = TEXT_Y + i - app.panel_top
+        let back = app.back_at(c, left, y, inner)
+        let (x, text, style, action): (u64, str, terminal.Style, Action) = match rows[i] {
+            .Blank => continue,
+            .Folder { index } => (2, fit_folder(app.listed[index].folder, inner - 3), pen(c.dim, back), .Folder { index }),
+            .Root => (2, fit_folder(short_folder(app.root, app.home), inner - 3), pen(c.dim, back), .TreeClose),
+            .Up => (4, "..", pen(c.dim, back), .TreeUp),
+            .Node { index } => {
+                let path = std.path.normalize(app.file().path)
+                let open = !app.nodes[index].folder && app.nodes[index].path == path
+                let x = std.num.min<u64>(4 + 2 * app.nodes[index].depth, inner - 6)
+                (x, app.nodes[index].name.clone(), name_style(c, back, open), .Node { index })
+            },
+            .File { index } => {
+                let open = app.listed[index].path == app.file().path
+                (3, app.listed[index].name.clone(), name_style(c, back, open), .File { index })
+            },
+        }
+        fill(mut g, left, y, inner, style)
+        let _ = terminal.put_str_fit(mut g, left + x, y, inner - x - 1, printable(text), style, ui.tokens.Cut.Right)
+        if rows[i] is .Node { index } && app.nodes[index].folder {
+            put(mut g, left + x - 2, y, 1, if app.nodes[index].unfolded { "▾" } else { "▸" }, pen(c.dim, back))
+        }
+        app.zones.push(Zone { x: left, y, width: inner, action })
+    }
+    // The list of a prompt would cover half of it.
+    if app.wants.is_none() || app.wants == .Some(.Line) || app.wants == .Some(.Rename) { app.draw_logo(mut g, c, left, rows.len()) }
+}
+
+// Logo
+
+priv const LOGO_WIDTH: u64 = 13
+
+/// The logo from `logos/`, one string per row: the pen, then the name. `-` is a faint line.
+priv fn logo() -> Vec<str> {
+    [
+        "     ▀▀▀",
+        "    -----",
+        "   ▀▀▀▀▀▀▀",
+        "   ▀▀▀ ▀▀▀",
+        "    ▀▀ --",
+        "     ▀ ▀",
+        "      ▄ █",
+        "▄▄▄▄  ▄ █▄▄▄",
+        "█   █ █ █   █",
+        "█   ▀▄▀▄▀▄▄▄▀",
+    ]
+}
+
+/// Puts the logo at the bottom of the panel, which starts at column `left`, when the list of `listed`
+/// rows leaves room for it.
+priv fn App.draw_logo(app: App, mut g: terminal.Grid, c: Palette, left: u64, listed: u64) {
+    let rows = logo()
+    let height = app.places().height
+    // An empty row above and below.
+    if listed + rows.len() + 2 > height { return }
+    let x = left + (app.panel_width() - 1 - LOGO_WIDTH) / 2
+    let y = TEXT_Y + height - rows.len() - 1
+    for i in 0..rows.len() {
+        let col = x
+        for mark in rows[i].chars() {
+            if mark == '-' {
+                put(mut g, col, y + i, 1, "▀", pen(c.hit, c.back))
+            } else if mark != ' ' {
+                let cell = ""
+                cell.push_char(mark)
+                put(mut g, col, y + i, 1, cell, pen(c.dim, c.back))
+            }
+            col += 1
+        }
+    }
+}

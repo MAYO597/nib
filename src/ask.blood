@@ -138,3 +138,15 @@ pub fn App.finish(mut app: App, go_on: bool, then: Then) needs { std.sys.Fs } {
         },
     }
 }
+
+pub fn App.draw_question(mut app: App, mut g: terminal.Grid, c: Palette, asking: Asking) {
+    let y = app.bottom() + 1
+    let (question, choices) = app.question(asking)
+    let width: u64 = 0
+    for choice in choices { width += button_width(choice.label, choice.key) + 1 }
+    let x = less(app.cols, width + 1)
+    put(mut g, 2, y, less(x, 3), question, bold(c.ink, c.back))
+    for choice in choices {
+        x += app.button(mut g, c, x, y, choice.label, choice.key, .Answer { answer: choice.answer }) + 1
+    }
+}

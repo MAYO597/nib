@@ -294,7 +294,7 @@ priv fn App.take_shortcut(mut app: App, chord: Chord) needs { std.sys.Fs } {
         return
     }
     if app.config.command(chord) is .Some(other) && other != app.config.keys[index].command {
-        app.message = "$keys is already: ${other.label()}"
+        app.message = "$keys is already: ${app.config.label(other)}"
         return
     }
     let name = app.config.keys[index].name.clone()
@@ -395,7 +395,7 @@ priv fn App.row_label(app: App, row: PageRow) -> str {
         .Scope => "Settings for",
         .Plain { spec } => app.config.specs[spec].label.clone(),
         .Color { label, .. } => label.clone(),
-        .Shortcut { key } => app.config.keys[key].command.label(),
+        .Shortcut { key } => app.config.keys[key].label.clone(),
         .Blank | .Heading { .. } => "",
     }
 }

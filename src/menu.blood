@@ -1,0 +1,90 @@
+/// The menus: the one of the text, of the files panel, and the one behind the `+` after the tabs.
+namespace nib
+
+/// The right-click menu of the text or of the files panel, or the one behind the `+` after the tabs.
+@derive(Copy, Eq, Show)
+pub enum MenuKind { Text, Files, Node }
+
+/// An open menu, and where it was opened.
+@derive(Copy, Eq, Show)
+pub struct Menu { pub x: u64, pub y: u64, pub kind: MenuKind }
+
+/// Opens the menu at the pointer. A click outside the selection moves the cursor there first, so
+/// the line commands act on the line that was clicked.
+pub fn App.open_menu(mut app: App, x: u64, y: u64) {
+    app.menu = .None
+    app.words.clear()
+    if app.asking.is_some() || app.wants.is_some() { return }
+    app.node = ""
+    if app.zone_at(x, y) is .Some(z) {
+        match z.action {
+            .Node { index } => app.node = app.nodes[index].path.clone(),
+            .File { index } => app.node = app.listed[index].path.clone(),
+            _ => return,
+        }
+        app.menu = .Some(Menu { x, y, kind: .Node })
+        return
+    }
+    let .Some(tab) = app.tab_under(x, y) else { return }
+    if tab != app.current { app.switch_side() }
+    app.buffers[app.current].single()
+    app.pressed = .None
+    let (from, to) = app.file().selection()
+    let (anchor, caret) = (app.file().anchor, app.file().caret)
+    app.focus = .Text
+    app.put_cursor(x, y)
+    let at = app.file().caret
+    if at >= from && at < to {
+        app.buffers[app.current].select(anchor, caret)
+    }
+    app.menu = .Some(Menu { x, y, kind: .Text })
+}
+
+priv const MENU_WIDTH: u64 = 27
+
+pub fn App.draw_menu(mut app: App, mut g: terminal.Grid, c: Palette, menu: Menu) {
+    let bottom = app.bottom()
+    let items: Vec<Command> = match menu.kind {
+        .Text => if app.at_mistake() {
+            [.Spelling, .Cut, .Copy, .Paste, .Find, .Duplicate, .Delete]
+        } else {
+            [.Cut, .Copy, .Paste, .Find, .Duplicate, .Delete]
+        },
+        .Files => if app.file().is_markdown() {
+            [.Open, .New, .SaveAs, .FindInFolder, .Tree, .Split, .Preview, .Wrap, .GoTo, .Comment, .Commands, .Settings]
+        } else {
+            [.Open, .New, .SaveAs, .FindInFolder, .Tree, .Split, .Wrap, .GoTo, .Comment, .Commands, .Settings]
+        },
+        .Node => [.New, .Rename, .Trash],
+    }
+    let height = items.len() + 2
+    let x = std.num.min<u64>(menu.x, less(less(app.cols, 4), MENU_WIDTH))
+    let below = menu.y + 1
+    let y = if below + height <= bottom {
+        below
+    } else if menu.y >= TEXT_Y + height {
+        menu.y - height
+    } else {
+        less(bottom, height)
+    }
+    app.draw_box(mut g, c, x, y, MENU_WIDTH, items.len())
+    let row = y + 1
+    for command in items {
+        let label = match command {
+            .Find => "Find this",
+            .New if menu.kind is .Node => "New file here",
+            _ => app.config.label(command),
+        }
+        let inner = MENU_WIDTH - 2
+        let hot = app.hovered(x + 1, row, inner)
+        let back = if hot { c.ink } else { c.back }
+        let ink = if hot { c.back } else if command is .Delete | .Trash { c.red } else { c.ink }
+        fill(mut g, x + 1, row, inner, pen(ink, back))
+        put(mut g, x + 2, row, inner, label, pen(ink, back))
+        let key = app.config.hint(command)
+        put(mut g, x + MENU_WIDTH - 2 - key.str_width(), row, inner, key, pen(if hot { c.on_dim } else { c.dim }, back))
+        let action: Action = if command is .Find { .FindThis } else { .Run { command } }
+        app.zones.push(Zone { x: x + 1, y: row, width: inner, action })
+        row += 1
+    }
+}

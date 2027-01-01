@@ -197,3 +197,62 @@ pub fn first_hit(hits: Vec<Hit>, at: u64) -> u64 {
     }
     low
 }
+
+// Drawing
+
+pub fn App.draw_search(mut app: App, mut g: terminal.Grid, c: Palette) {
+    let y = app.bottom() + 1
+    // From the right: ` ↑ back   ↓ next   close `, perhaps ` replace `, and the count.
+    let x = less(app.cols, 27)
+    let offer = app.find_rows is .Find && app.cols > 71
+    if offer { x -= 10 }
+    let options = app.cols > 99
+    if options { x -= HOW_WIDTH }
+    let count = if app.search.query.text.is_empty() {
+        ""
+    } else if !app.search.problem.is_empty() {
+        app.search.problem.clone()
+    } else if app.search.hits.is_empty() {
+        "no matches"
+    } else {
+        "${app.search.hit + 1} of ${app.search.hits.len()}"
+    }
+    let count_x = less(x, count.len() + 2)
+    app.zones.push(Zone { x: 0, y, width: count_x, action: .FindField })
+    draw_field(mut g, c, y, count_x, "find ›", "type to search this file", app.search.query, app.focus is .Find)
+    put(mut g, count_x, y, count.len(), count, pen(c.ink, c.back))
+    if options { x = app.draw_how(mut g, c, x, y) }
+    if offer { x += app.button(mut g, c, x, y, "replace", "", .Run { command: .Replace }) + 1 }
+    x += app.button(mut g, c, x, y, "↑ back", "", .FindBack) + 1
+    x += app.button(mut g, c, x, y, "↓ next", "", .FindNext) + 1
+    let _ = app.button(mut g, c, x, y, "close", "", .Run { command: .Find })
+    if app.find_rows is .Find { return }
+
+    let swap_x = less(app.cols, 29)
+    app.zones.push(Zone { x: 0, y: y + 1, width: swap_x, action: .SwapField })
+    draw_field(mut g, c, y + 1, less(swap_x, 2), "with ›", "type the new text", app.swap, app.focus is .Replace)
+    swap_x += app.button(mut g, c, swap_x, y + 1, "replace", "Enter", .SwapOne) + 1
+    let _ = app.button(mut g, c, swap_x, y + 1, "all", "alt+a", .SwapAll)
+}
+
+/// The width of the buttons for the ways to find, with the gaps after them.
+pub const HOW_WIDTH: u64 = 18
+
+/// Draws those buttons: match case, whole word and regular expression. What is on is solid.
+pub fn App.draw_how(mut app: App, mut g: terminal.Grid, c: Palette, at: u64, y: u64) -> u64 {
+    let x = at
+    let buttons: [(str, Way); 3] = [("Aa", .Exact), ("word", .Word), (".*", .Regex)]
+    for (label, way) in buttons {
+        let width = button_width(label, "")
+        let action = Action.Look { way }
+        if app.search.how.has(way) {
+            fill(mut g, x, y, width, pen(c.back, c.ink))
+            put(mut g, x + 1, y, width, label, pen(c.back, c.ink))
+            app.zones.push(Zone { x, y, width, action })
+        } else {
+            let _ = app.button(mut g, c, x, y, label, "", action)
+        }
+        x += width + 1
+    }
+    at + HOW_WIDTH
+}

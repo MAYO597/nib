@@ -45,74 +45,6 @@ priv struct Own { file: str, setting: Setting, value: str }
 /// Another color for a part of a theme.
 priv struct Tint { theme: Theme, name: str, color: u32 }
 
-/// What a shortcut can do.
-@derive(Copy, Eq, Show)
-pub enum Command { Save, Find, Replace, Undo, Redo, Files, Cut, Copy, Paste, Duplicate, Delete, SelectAll, Quit, Open, New, SaveAs, GoTo, Comment,
-    SelectNext, FindInFolder, Bracket, Wrap, Tree, Complete, Split, OtherSide, Rename, Trash, Settings,
-    Commands, GoToFile, Recent, Symbols, Bookmark, NextBookmark, Bookmarks, Fold, FoldAll, Columns, Sort, Upper, Lower, Join,
-    Snippets, Record, Play, Spelling, Encoding, Preview }
-
-/// A key with its modifiers. `code` is 0 when a command has no shortcut.
-@derive(Copy, Eq, Show)
-pub struct Chord { pub code: u32, pub mods: u8 }
-
-priv struct Binding { command: Command, name: str, chord: Chord }
-
-/// What the menus and the settings page call a command.
-pub fn Command.label(c: Command) -> str {
-    match c {
-        .Save => "Save",
-        .Find => "Find",
-        .Replace => "Replace",
-        .Undo => "Undo",
-        .Redo => "Redo",
-        .Files => "Files panel",
-        .Cut => "Cut",
-        .Copy => "Copy",
-        .Paste => "Paste",
-        .Duplicate => "Duplicate line",
-        .Delete => "Delete line",
-        .SelectAll => "Select all",
-        .Quit => "Quit",
-        .Open => "Open",
-        .New => "New file",
-        .SaveAs => "Save as",
-        .GoTo => "Go to line",
-        .Comment => "Comment line",
-        .SelectNext => "Select next match",
-        .FindInFolder => "Find in folder",
-        .Bracket => "Go to other bracket",
-        .Wrap => "Wrap lines",
-        .Tree => "Folder tree",
-        .Complete => "Complete word",
-        .Split => "Split view",
-        .OtherSide => "Other side of split",
-        .Rename => "Rename",
-        .Trash => "Move to trash",
-        .Settings => "Settings",
-        .Commands => "All commands",
-        .GoToFile => "Go to file",
-        .Recent => "Recent files",
-        .Symbols => "Go to function or heading",
-        .Bookmark => "Set or clear bookmark",
-        .NextBookmark => "Next bookmark",
-        .Bookmarks => "Bookmarks",
-        .Fold => "Fold or open block",
-        .FoldAll => "Fold or open all",
-        .Columns => "Select as columns",
-        .Sort => "Sort lines",
-        .Upper => "Upper case",
-        .Lower => "Lower case",
-        .Join => "Join lines",
-        .Snippets => "Snippets",
-        .Record => "Record keys",
-        .Play => "Play recorded keys",
-        .Spelling => "Fix spelling",
-        .Encoding => "Encoding",
-        .Preview => "Markdown preview",
-    }
-}
-
 pub struct Config {
     pub specs: Vec<Spec>
     priv own: Vec<Own> = []
@@ -189,47 +121,10 @@ priv fn standard_specs() -> Vec<Spec> {
     ]
 }
 
-priv fn ctrl(command: Command, name: str, key: u32) -> Binding {
-    Binding { command, name: name.clone(), chord: Chord { code: key, mods: terminal.MOD_CTRL } }
-}
-
-priv fn alt(command: Command, name: str, key: u32) -> Binding {
-    Binding { command, name: name.clone(), chord: Chord { code: key, mods: terminal.MOD_ALT } }
-}
-
-/// A function key, F1 to F12.
-priv fn function(command: Command, name: str, number: u32) -> Binding {
-    Binding { command, name: name.clone(), chord: Chord { code: terminal.KEY_F1 + number - 1, mods: 0 } }
-}
-
-/// A command without a key. The settings can give it one.
-priv fn keyless(command: Command, name: str) -> Binding { Binding { command, name: name.clone(), chord: Chord { code: 0, mods: 0 } } }
-
 pub fn Config.standard() -> Config {
     Config {
         specs: standard_specs(),
-        keys: [
-            ctrl(.Save, "save", 's'), ctrl(.Find, "find", 'f'), ctrl(.Replace, "replace", 'r'),
-            ctrl(.Undo, "undo", 'z'), ctrl(.Redo, "redo", 'y'), ctrl(.Files, "files", 'b'), ctrl(.Cut, "cut", 'x'),
-            ctrl(.Copy, "copy", 'c'), ctrl(.Paste, "paste", 'v'),
-            ctrl(.Duplicate, "duplicate", 'd'), ctrl(.Delete, "delete", 'k'),
-            ctrl(.SelectAll, "select_all", 'a'), ctrl(.Quit, "quit", 'q'),
-            ctrl(.Open, "open", 'o'), ctrl(.New, "new", 'n'), ctrl(.GoTo, "go_to", 'g'), ctrl(.Comment, "comment", '/'),
-            // Terminals cannot tell ctrl+shift+s from ctrl+s, or keep it for themselves.
-            alt(.SaveAs, "save_as", 's'),
-            ctrl(.SelectNext, "select_next", 'e'), ctrl(.Bracket, "bracket", ']'),
-            ctrl(.Complete, "complete", ' '), ctrl(.Split, "split", '\\'),
-            alt(.FindInFolder, "find_in_folder", 'f'), alt(.Wrap, "toggle_wrap", 'z'), alt(.Tree, "tree", 'b'),
-            function(.OtherSide, "other_side", 6), function(.Rename, "rename", 2), alt(.Settings, "settings", ','),
-            // Nothing is thrown away by a slip of the finger.
-            keyless(.Trash, "trash"),
-            function(.Commands, "commands", 1), ctrl(.GoToFile, "go_to_file", 'p'), alt(.Recent, "recent", 'o'),
-            ctrl(.Symbols, "symbols", 't'), alt(.Bookmark, "bookmark", 'm'), alt(.NextBookmark, "next_bookmark", 'n'),
-            keyless(.Bookmarks, "bookmarks"), alt(.Fold, "fold", '-'), alt(.FoldAll, "fold_all", '='),
-            keyless(.Columns, "columns"), keyless(.Sort, "sort"), alt(.Upper, "upper", 'u'), alt(.Lower, "lower", 'l'),
-            alt(.Join, "join", 'j'), keyless(.Snippets, "snippets"), function(.Record, "record", 3), function(.Play, "play", 4),
-            function(.Spelling, "spelling", 7), keyless(.Encoding, "encoding"), alt(.Preview, "preview", 'p'),
-        ],
+        keys: standard_commands(),
     }
 }
 
@@ -288,6 +183,12 @@ pub fn Config.snippets_for(c: Config, name: str) -> Vec<Snippet> {
 pub fn Config.named(c: Config, name: str) -> Option<Command> {
     for binding in c.keys { if binding.name == name { return .Some(binding.command) } }
     .None
+}
+
+/// What the menus and the settings page call a command.
+pub fn Config.label(c: Config, command: Command) -> str {
+    for binding in c.keys { if binding.command == command { return binding.label.clone() } }
+    ""
 }
 
 pub fn Config.style(c: Config, name: str) -> Style {
@@ -450,44 +351,6 @@ priv fn Config.bind(mut c: Config, name: str, value: toml.Value) {
     c.keys[wanted].chord = found
 }
 
-/// Reads `ctrl+s`, `alt+shift+x` or `f5`. A plain letter is refused, since it has to type itself.
-pub fn Chord.parse(text: str) -> Option<Chord> {
-    let mods: u8 = 0
-    let code: u32 = 0
-    for part in std.text.ascii_lower_str(text).split("+") {
-        if code != 0 { return .None }
-        match part.trim() {
-            "ctrl" => mods = mods | terminal.MOD_CTRL,
-            "alt" => mods = mods | terminal.MOD_ALT,
-            "shift" => mods = mods | terminal.MOD_SHIFT,
-            "super" => mods = mods | terminal.MOD_SUPER,
-            key => {
-                code = key_code(key)
-                if code == 0 { return .None }
-            },
-        }
-    }
-    let typed = code < terminal.KEY_INSERT && (mods & (terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SUPER)) == 0
-    if code == 0 || typed { .None } else { .Some(Chord { code, mods }) }
-}
-
-priv fn key_code(key: str) -> u32 {
-    match key {
-        "insert" => return terminal.KEY_INSERT,
-        "delete" => return terminal.KEY_DELETE,
-        "space" => return ' ',
-        _ => {},
-    }
-    if key.len() > 1 && key.starts_with("f") {
-        let number: u64 = std.num.parse_u64(key[1..key.len()]) ?? 0
-        if number >= 1 && number <= 12 { return terminal.KEY_F1 + number.to_u32() - 1 }
-    }
-    if key.is_empty() { return 0 }
-    let first = std.text.decode_char(key, 0)
-    // The arrows and such have codes too, but no name to write down.
-    if first.len == key.len() && key_of(first.c) is .Text { .. } { first.c } else { 0 }
-}
-
 /// The command a key press runs.
 pub fn Config.command(c: Config, chord: Chord) -> Option<Command> {
     if chord.code == 0 { return .None }
@@ -503,42 +366,4 @@ pub fn Config.hint(c: Config, command: Command) -> str {
         if binding.command == command { return binding.chord.show_short() }
     }
     ""
-}
-
-pub fn Chord.show_short(c: Chord) -> str {
-    if c.mods == terminal.MOD_CTRL && c.code != 0 { "^${std.text.ascii_upper_str(c.key_name())}" } else { c.spell() }
-}
-
-/// Keys that do the same whatever the settings say: erasing, going to a tab, and the ways to find.
-pub fn Chord.is_fixed(c: Chord) -> bool {
-    if c.code == terminal.KEY_DELETE { return c.mods == 0 || c.mods == terminal.MOD_CTRL }
-    c.mods == terminal.MOD_ALT && ((c.code >= '1' && c.code <= '9') || c.code is 'a' | 'c' | 'w' | 'r')
-}
-
-priv fn Chord.key_name(c: Chord) -> str {
-    let key = ""
-    if c.code == terminal.KEY_INSERT {
-        key = "insert"
-    } else if c.code == terminal.KEY_DELETE {
-        key = "delete"
-    } else if c.code == ' ' {
-        key = "space"
-    } else if c.code >= terminal.KEY_F1 && c.code < terminal.KEY_F1 + 12 {
-        key = "f${c.code - terminal.KEY_F1 + 1}"
-    } else {
-        if std.text.Char.check(c.code) is .Some(char) { key.push_char(char) }
-    }
-    key
-}
-
-/// A shortcut as the settings file has it: `ctrl+s`. `""` when there is none.
-pub fn Chord.spell(c: Chord) -> str {
-    if c.code == 0 { return "" }
-    let out = ""
-    if (c.mods & terminal.MOD_CTRL) != 0 { out.push("ctrl+") }
-    if (c.mods & terminal.MOD_ALT) != 0 { out.push("alt+") }
-    if (c.mods & terminal.MOD_SHIFT) != 0 { out.push("shift+") }
-    if (c.mods & terminal.MOD_SUPER) != 0 { out.push("super+") }
-    out.push(c.key_name())
-    out
 }

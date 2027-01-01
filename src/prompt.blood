@@ -355,3 +355,76 @@ priv fn App.save_as(mut app: App, path: str) needs { std.sys.Fs } {
     let saved = app.write_file(then)
     app.finish(saved, then)
 }
+
+// Drawing
+
+pub fn App.draw_prompt(mut app: App, mut g: terminal.Grid, c: Palette, wants: Wants) {
+    let y = app.bottom() + 1
+    let (label, hint, go) = match wants {
+        .Line => ("line ›", "15, or 15:3 for a character", "go"),
+        .Open => ("open ›", "type a path", "open"),
+        .New => ("new ›", "type a path", "create"),
+        .SaveAs => ("save ›", "type a path", "save"),
+        .Rename => ("name ›", "type a name", "rename"),
+        .Folder => ("find ›", "search all files in ${short_folder(app.root, app.home)}", if app.prompt.shown.is_empty() { "find" } else { "open" }),
+        .Command => ("run ›", "type a part of a command", "run"),
+        .File => ("file ›", "type a part of a path", "open"),
+        .Recent => ("file ›", "type a part of a path", "open"),
+        .Symbol => ("jump ›", "type a part of a name", "go"),
+        .Bookmark => ("mark ›", "type a part of a line", "go"),
+        .Snippet => ("add ›", "type a part of a name", "insert"),
+        .Encoding => ("code ›", "type a part of a name", "change"),
+    }
+    let x = less(app.cols, button_width(go, "Enter") + button_width("cancel", "Esc") + 3)
+    let options = wants is .Folder && app.cols > 99
+    if options { x -= HOW_WIDTH }
+    app.zones.push(Zone { x: 0, y, width: x, action: .PromptField })
+    draw_field(mut g, c, y, less(x, 2), label, hint, app.prompt.field, true)
+    if options { x = app.draw_how(mut g, c, x, y) }
+    x += app.button(mut g, c, x, y, go, "Enter", .PromptGo) + 1
+    let _ = app.button(mut g, c, x, y, "cancel", "Esc", .PromptClose)
+    app.draw_list(mut g, c)
+}
+
+priv const LIST_WIDTH: u64 = 44
+
+/// The files to pick from, in a box above the prompt.
+priv fn App.draw_list(mut app: App, mut g: terminal.Grid, c: Palette) {
+    let count = app.prompt.shown.len()
+    let rows = std.num.min<u64>(count, app.list_room())
+    let wanted: u64 = match app.wants {
+        .Some(.Folder) | .Some(.File) | .Some(.Recent) | .Some(.Bookmark) => 120,
+        _ => LIST_WIDTH,
+    }
+    let width = std.num.min<u64>(wanted, less(app.cols, 9))
+    if rows == 0 || width < 8 { return }
+    let x: u64 = 7
+    let y = app.bottom() - rows - 2
+    app.prompt.top = std.num.min<u64>(app.prompt.top, count - rows)
+    let top = app.prompt.top
+    app.draw_box(mut g, c, x, y, width, rows)
+    if count > rows {
+        let part = " ${top + 1}–${top + rows} of $count "
+        put(mut g, x + less(width, part.str_width() + 2), y + rows + 1, width, part, pen(c.dim, c.back))
+    }
+    for i in 0..rows {
+        let row = y + 1 + i
+        let inner = width - 2
+        let picked = app.prompt.picked == .Some(top + i)
+        let back = if picked { c.ink } else if app.hovered(x + 1, row, inner) { c.hover } else { c.back }
+        let style = pen(if picked { c.back } else { c.ink }, back)
+        fill(mut g, x + 1, row, inner, style)
+        let name = printable(app.prompt.shown[top + i].name)
+        if app.prompt.shown[top + i].folder { name.push("/") }
+        let note = printable(app.prompt.shown[top + i].note)
+        let room = less(inner, 2)
+        // A note is there as far as the name leaves room for it.
+        let space = less(room, name.str_width() + 2)
+        if !note.is_empty() && space > 0 {
+            let size = std.num.min<u64>(note.str_width(), space)
+            let _ = terminal.put_str_fit(mut g, x + 2 + room - size, row, size, note, pen(if picked { c.on_dim } else { c.dim }, back), ui.tokens.Cut.Right)
+        }
+        let _ = terminal.put_str_fit(mut g, x + 2, row, room, name, style, ui.tokens.Cut.Right)
+        app.zones.push(Zone { x: x + 1, y: row, width: inner, action: .Pick { index: top + i } })
+    }
+}
