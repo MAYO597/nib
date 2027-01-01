@@ -640,13 +640,13 @@ priv fn App.draw_prompt(mut app: App, mut g: terminal.Grid, c: Palette, wants: W
         .SaveAs => ("save ›", "type a path", "save"),
         .Rename => ("name ›", "type a name", "rename"),
         .Folder => ("find ›", "search all files in ${short_folder(app.root, app.home)}", if app.prompt.shown.is_empty() { "find" } else { "open" }),
-        .Command => ("do ›", "type a part of a command", "do it"),
+        .Command => ("run ›", "type a part of a command", "run"),
         .File => ("file ›", "type a part of a path", "open"),
         .Recent => ("file ›", "type a part of a path", "open"),
-        .Symbol => ("to ›", "type a part of a name", "go"),
+        .Symbol => ("jump ›", "type a part of a name", "go"),
         .Bookmark => ("mark ›", "type a part of a line", "go"),
         .Snippet => ("add ›", "type a part of a name", "insert"),
-        .Encoding => ("as ›", "type a part of a name", "change"),
+        .Encoding => ("code ›", "type a part of a name", "change"),
     }
     let x = less(app.cols, button_width(go, "Enter") + button_width("cancel", "Esc") + 3)
     let options = wants is .Folder && app.cols > 99

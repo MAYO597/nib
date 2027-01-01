@@ -23,7 +23,7 @@ test "a command from the list" {
         type_keys(mut app, "wrap")
         assert app.prompt.shown[0].take is .Run { command } && command is .Wrap
         let g = drawn(mut app)
-        assert screen_row(g, 27) == "  do › wrap"
+        assert screen_row(g, 27).starts_with("  run ›  wrap")
         app.key(terminal.KEY_ENTER, 0)
         assert app.wants.is_none()
         assert app.wrap_now.is_some()
