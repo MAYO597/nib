@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.2.0 (2027-01-02)
+
+The first version for Windows, for Windows 10 and 11 on x86-64. It was tried by hand on Windows 11 in Windows
+Terminal, and nobody has used it on Windows 10 yet.
+
+- One `nib.exe` that needs nothing else installed
+- The Windows clipboard and the recycle bin
+- Files keep their Windows line endings
+- Settings in `%APPDATA%\nib`, and copies of unsaved text in `%LOCALAPPDATA%\nib`
+
+nib can also be built on macOS 15 or newer on Apple silicon. All tests pass there, but nobody has used it yet, so
+there is no download for it.
+
 ## 0.1.0 (2027-01-01)
 
 The first public version, for Linux on x86-64 with glibc 2.36 or newer:

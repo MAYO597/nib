@@ -58,6 +58,7 @@ you can copy one and change it.
 
 1. Set the version in `package.blood`, and give the changes in `CHANGELOG.md` a heading such as `## 0.2.0 (DATE)`.
 2. Change the version in the install commands of the [README](README.md).
-3. Push a tag such as `v0.2.0`. CI then tests and builds nib and puts the download on the releases page.
+3. Push a tag such as `v0.2.0`. CI then tests and builds nib and puts the downloads for Linux and Windows
+   on the releases page.
 
 By contributing you agree that your work is published under the [GPL, version 3](LICENSE).

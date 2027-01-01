@@ -38,25 +38,39 @@ and you can change every color in them.
 
 ## Install
 
-nib runs on Linux. This branch adds Windows 10 and 11, and macOS 15 or newer on Apple silicon. It was tried by hand on
-Windows 11 in Windows Terminal. **Nobody has used it on Windows 10 or macOS yet**, but all tests
-pass on macOS. Build it on the system it is for; on Windows that also needs the MSVC C++ Build Tools and the Windows SDK.
-The `nib.exe` you get runs on its own and needs nothing installed.
+### Linux
 
 The [download](https://github.com/MAYO597/nib/releases/latest) is for x86-64 with glibc 2.36 or newer, such as
 Debian 12, Ubuntu 24.04, Fedora 37 and later ones:
 
 ```sh
-curl -LO https://github.com/MAYO597/nib/releases/download/v0.1.0/nib-0.1.0-linux-x86_64.tar.gz
-tar -xzf nib-0.1.0-linux-x86_64.tar.gz
-install -Dm755 nib-0.1.0-linux-x86_64/nib ~/.local/bin/nib
+curl -LO https://github.com/MAYO597/nib/releases/download/v0.2.0/nib-0.2.0-linux-x86_64.tar.gz
+tar -xzf nib-0.2.0-linux-x86_64.tar.gz
+install -Dm755 nib-0.2.0-linux-x86_64/nib ~/.local/bin/nib
 ```
 
 This puts it in `~/.local/bin`, which has to be in your `PATH`. nib also uses a few programs when they are there:
 `wl-copy` or `xclip` for the clipboard, `git` for the marks beside the lines, and `hunspell` for spelling.
 
-To build it yourself you need
-[Blood](https://github.com/anomalyco/blood#install) 0.0.30 and Clang 16 or newer.
+### Windows
+
+The [download](https://github.com/MAYO597/nib/releases/latest) is for Windows 10 and 11 on x86-64. It was tried by
+hand on Windows 11 in Windows Terminal; nobody has used it on Windows 10 yet. In PowerShell:
+
+```powershell
+curl.exe -LO https://github.com/MAYO597/nib/releases/download/v0.2.0/nib-0.2.0-windows-x86_64.zip
+Expand-Archive nib-0.2.0-windows-x86_64.zip .
+Copy-Item nib-0.2.0-windows-x86_64\nib.exe $env:LOCALAPPDATA\Microsoft\WindowsApps
+```
+
+Windows normally has that last folder in your `PATH`. `nib.exe` needs nothing else installed. It is not signed, so
+Windows may warn you the first time.
+
+### Build it yourself
+
+You need [Blood](https://github.com/anomalyco/blood#install) 0.0.30 and Clang 16 or newer, and on Windows also the
+MSVC C++ Build Tools and the Windows SDK. This is also the way to get nib on macOS 15 or newer on Apple silicon:
+all tests pass there, but nobody has used it yet.
 
 ```sh
 git clone https://github.com/MAYO597/nib.git
@@ -64,6 +78,8 @@ cd nib
 blood build nib.main -o ./nib
 install -Dm755 nib ~/.local/bin/nib
 ```
+
+On Windows, build with `-o nib.exe` and copy that file to a folder in your `PATH`.
 
 ## Usage
 
