@@ -47,7 +47,9 @@ pub fn App.key(mut app: App, code: u32, mods: u8) needs { std.sys.Fs, Clipboard 
     let plain = if mods != 0 && code >= 'A' && code <= 'Z' { code + 32 } else { code }
     // And ctrl+/ arrives as ctrl+_.
     if code == '_' && mods == terminal.MOD_CTRL { plain = '/' }
-    if app.config.command(Chord { code: plain, mods }) is .Some(command) {
+    let chord = Chord { code: plain, mods }
+    if app.settings.open { return app.key_settings(chord) }
+    if app.config.command(chord) is .Some(command) {
         if app.wants.is_some() && command is .SelectAll {
             app.prompt_select_all()
             return
@@ -64,9 +66,13 @@ pub fn App.key(mut app: App, code: u32, mods: u8) needs { std.sys.Fs, Clipboard 
     if had_words && typed && key_of(code) is .Text { .. } | .Backspace { app.suggest(false) }
 }
 
-/// Esc undoes one thing at a time: the extra cursors, then a prompt, then find.
+/// Esc undoes one thing at a time: the settings page, the extra cursors, then a prompt, then find.
 priv fn App.step_back(mut app: App) {
-    if !app.file().others.is_empty() {
+    if app.settings.taking {
+        app.settings.taking = false
+    } else if app.settings.open {
+        app.settings.open = false
+    } else if !app.file().others.is_empty() {
         app.buffers[app.current].single()
     } else if app.wants.is_some() {
         app.close_prompt()
@@ -80,18 +86,18 @@ pub fn App.calm_down(mut app: App) {
     if app.file().changed || app.message != "Saved" { app.message = "" }
 }
 
-priv fn works_in_search(command: Command) -> bool {
+pub fn works_in_search(command: Command) -> bool {
     match command {
         .Save | .Find | .Replace | .Undo | .Redo | .Files | .Paste | .Quit
             | .Open | .New | .SaveAs | .GoTo | .FindInFolder | .Wrap | .Tree | .Split | .OtherSide
-            | .Rename | .Trash => true,
+            | .Rename | .Trash | .Settings => true,
         .Cut | .Copy | .Duplicate | .Delete | .SelectAll | .Comment | .SelectNext | .Bracket | .Complete => false,
     }
 }
 
 /// Alt with a number or with Left or Right goes to a tab. In find, C, W and R change how to look and A
 /// replaces all.
-priv fn App.key_alt(mut app: App, code: u32) -> bool {
+pub fn App.key_alt(mut app: App, code: u32) -> bool {
     let count = app.buffers.len()
     if code >= '1' && code <= '9' {
         let index = (code - '1').to_u64()
@@ -186,7 +192,7 @@ pub fn App.edit(mut app: App, change: (mut Buffer) -> ()) {
 
 /// Pasted text from the terminal itself.
 pub fn App.paste(mut app: App, text: str) needs { std.sys.Fs } {
-    if app.asking.is_some() { return }
+    if app.asking.is_some() || app.settings.open { return }
     app.calm_down()
     app.menu = .None
     if app.wants.is_some() { return app.key_prompt(.Text { text: first_line(text) }, true) }

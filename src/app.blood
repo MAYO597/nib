@@ -9,6 +9,11 @@ pub struct App {
     pub theme: Theme
     /// The user picked the theme, so the terminal's own no longer decides.
     pub flipped: bool = false
+    /// The terminal reported a light background.
+    pub light: bool = false
+    pub settings: Settings = Settings {}
+    /// The settings file, or `""` without a home folder.
+    pub config_path: str = ""
     pub cols: u64
     pub rows: u64
     pub buffers: Vec<Buffer>
@@ -87,9 +92,20 @@ pub fn App.new(move config: Config, move files: Vec<Buffer>, cols: u64, rows: u6
         if b.path.is_empty() { continue }
         listed.push(Listed { path: b.path.clone(), name: b.name.clone(), folder: b.folder.clone() })
     }
-    let theme: Theme = if config.theme is .Paper { .Paper } else { .Ink }
     let message = config.problem.clone()
-    App { config, theme, cols, rows, buffers: files, listed, panel: has_room_for_panel(cols), message }
+    let app = App { config, theme: .Ink, cols, rows, buffers: files, listed, panel: has_room_for_panel(cols), message }
+    app.follow_theme()
+    app
+}
+
+/// Goes by the theme in the settings, unless the user clicked on another one.
+pub fn App.follow_theme(mut app: App) {
+    if app.flipped { return }
+    app.theme = match app.config.theme {
+        .Ink => .Ink,
+        .Paper => .Paper,
+        .System => if app.light { .Paper } else { .Ink },
+    }
 }
 
 /// The files panel starts hidden in a narrow window.
@@ -196,6 +212,8 @@ pub fn App.run(mut app: App, command: Command) needs { std.sys.Fs, Clipboard } {
     let open = app.wants
     if !(command is .Paste) { app.close_prompt() }
     if app.asking.is_some() { return }
+    // The files panel stays in sight beside the settings; the other commands are about the text.
+    if !(command is .Files | .Tree | .Settings) { app.settings.open = false }
     match command {
         .Save => { let _ = app.save(.Stay) },
         .Find => {
@@ -261,6 +279,7 @@ pub fn App.run(mut app: App, command: Command) needs { std.sys.Fs, Clipboard } {
         .Split => app.toggle_split(),
         .OtherSide => app.switch_side(),
         .Trash => app.ask_trash(),
+        .Settings => app.toggle_settings(),
         .GoTo => app.toggle_prompt(.Line, open),
         .Open => app.toggle_prompt(.Open, open),
         .New => app.toggle_prompt(.New, open),
