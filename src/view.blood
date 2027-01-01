@@ -787,9 +787,9 @@ priv fn App.draw_menu(mut app: App, mut g: terminal.Grid, c: Palette, menu: Menu
             [.Cut, .Copy, .Paste, .Find, .Duplicate, .Delete]
         },
         .Files => if app.file().is_markdown() {
-            [.Commands, .Open, .New, .SaveAs, .FindInFolder, .Tree, .Split, .Preview, .Wrap, .GoTo, .Comment, .Settings]
+            [.Open, .New, .SaveAs, .FindInFolder, .Tree, .Split, .Preview, .Wrap, .GoTo, .Comment, .Commands, .Settings]
         } else {
-            [.Commands, .Open, .New, .SaveAs, .FindInFolder, .Tree, .Split, .Wrap, .GoTo, .Comment, .Settings]
+            [.Open, .New, .SaveAs, .FindInFolder, .Tree, .Split, .Wrap, .GoTo, .Comment, .Commands, .Settings]
         },
         .Node => [.New, .Rename, .Trash],
     }

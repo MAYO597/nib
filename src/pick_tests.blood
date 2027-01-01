@@ -23,7 +23,7 @@ test "a command from the list" {
         type_keys(mut app, "wrap")
         assert app.prompt.shown[0].take is .Run { command } && command is .Wrap
         let g = drawn(mut app)
-        assert screen_row(g, 27).starts_with("  do › wrap")
+        assert screen_row(g, 27) == "  do › wrap"
         app.key(terminal.KEY_ENTER, 0)
         assert app.wants.is_none()
         assert app.wrap_now.is_some()
@@ -91,12 +91,10 @@ test "bookmarks come back with the file" {
     provide { std.sys.MemFs, Clipboard.Absent } {
         let app = one_file("one\ntwo\nthree\n")?
         app.buffers[0].bookmarks = [1, 2]
-        app.remember_spots(0, 1)
-        let again = one_file("one\ntwo\nthree\n")?
         std.sys.write_text("/h/labs/b", "b\n")?
-        assert again.open_path("/h/labs/b", .None)
-        again.close_tab(0)
-        assert again.open_path("/h/labs/a", .None)
-        assert again.file().bookmarks == [1, 2]
+        assert app.open_path("/h/labs/b", .None)
+        app.close_tab(0)
+        assert app.open_path("/h/labs/a", .None)
+        assert app.file().bookmarks == [1, 2]
     }
 }

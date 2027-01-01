@@ -307,7 +307,7 @@ test "ctrl with arrows walks words, and tab moves selected lines" {
 /// How many copies of unsaved text there are.
 pub fn copies() -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
     let count: u64 = 0
-    for entry in std.sys.Fs.list("/h/state/nib")? { if entry.name != "positions" { count += 1 } }
+    for entry in std.sys.Fs.list("/h/state/nib")? { if !(entry.name is "positions" | "recent") { count += 1 } }
     count
 }
 
