@@ -199,11 +199,6 @@ pub fn App.click_setting(mut app: App, index: u64) {
     app.start_taking(app.page_rows()[index])
 }
 
-pub fn App.scroll_settings(mut app: App, down: bool) {
-    let lines = app.config.number(.WheelLines)
-    app.settings.top = if down { app.settings.top + lines } else { less(app.settings.top, lines) }
-}
-
 // Changes
 
 /// Where a plain setting is in the settings file.

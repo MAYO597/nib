@@ -103,8 +103,7 @@ pub fn App.zone_at(app: App, x: u64, y: u64) -> Option<Zone> {
 
 /// The tab whose text is at a cell: the current one, or the one on the other side of a split view.
 pub fn App.tab_under(app: App, x: u64, y: u64) -> Option<u64> {
-    for tab in [app.current, app.other ?? app.current] {
-        if tab != app.current && app.divider().is_none() { continue }
+    for tab in app.tabs_in_sight() {
         let p = app.places_of(tab)
         if x >= p.x && x < p.text_x + p.text_width && y >= TEXT_Y && y < TEXT_Y + p.height { return .Some(tab) }
     }
@@ -252,15 +251,18 @@ priv fn App.wheel(mut app: App, down: bool, x: u64, y: u64) {
     if app.asking.is_some() { return }
     app.menu = .None
     app.words.clear()
-    if app.wants.is_some() { return app.scroll_list(down) }
     let p = app.places()
     let lines = app.config.number(.WheelLines)
+    if app.wants.is_some() {
+        app.prompt.top = scrolled(app.prompt.top, down, lines)
+        return
+    }
     if (x < p.left || x >= p.right) && y >= TEXT_Y && y < TEXT_Y + p.height {
-        app.panel_top = if down { app.panel_top + lines } else { less(app.panel_top, lines) }
+        app.panel_top = scrolled(app.panel_top, down, lines)
     } else if app.settings.open {
-        app.scroll_settings(down)
+        app.settings.top = scrolled(app.settings.top, down, lines)
     } else if app.previews() && app.divider() is .Some(middle) && x > middle {
-        app.scroll_preview(down, lines)
+        app.preview.top = scrolled(app.preview.top, down, lines)
     } else {
         let tab = app.tab_under(x, y) ?? app.current
         let frame = app.frame_of(tab)
@@ -287,7 +289,7 @@ priv fn App.act(mut app: App, action: Action) needs { std.sys.Fs, Clipboard } {
         .TreeUp => app.show_tree(std.path.parent(app.root) ?? "/"),
         .TreeClose => app.tree = false,
         .Word { index } => {
-            app.word = index
+            app.words.picked = index
             app.take_word()
         },
         .Nothing | .PromptField | .Page => {},

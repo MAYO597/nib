@@ -67,8 +67,6 @@ pub struct Spelling {
     priv seen: Option<(u64, u64)> = .None
     /// The user wants to go to a mistake. Only the main loop can run hunspell.
     pub wanted: bool = false
-    /// The word that the list of words is about.
-    pub fixing: Option<Stretch> = .None
 }
 
 priv const PAUSE_TO_CHECK: u64 = 400_000_000
@@ -201,7 +199,7 @@ pub fn App.tend_spelling(mut app: App) -> u64 needs { Speller, std.sys.Fs } {
         app.spelling.wanted = false
         app.go_to_mistake()
     }
-    for tab in [app.current, app.other ?? app.current] {
+    for tab in app.tabs_in_sight() {
         let .Some(language) = app.language(tab) else { continue }
         let words = app.new_words(tab, language, app.buffers[tab].lines_in_sight(app.frame_of(tab).height), true)
         if words.is_empty() { continue }
@@ -276,13 +274,12 @@ priv fn App.go_to_mistake(mut app: App) needs { Speller, std.sys.Fs } {
     app.show_cursor()
     let choices = Speller.suggest(language, app.file().word_in(place))
     choices.push(ADD_WORD.clone())
-    app.list_words(choices, .Some(place))
+    app.words = Words { list: choices, fixing: .Some(place) }
 }
 
-/// Writes choice `index` in the place of the misspelled word, or keeps the word when it is the last one.
-pub fn App.take_fix(mut app: App, place: Stretch, index: u64) needs { std.sys.Fs } {
-    let choice = app.words[index].clone()
-    if index + 1 == app.words.len() {
+/// Writes `choice` in the place of the misspelled word, or keeps the word when that is what was picked.
+pub fn App.take_fix(mut app: App, place: Stretch, choice: str) needs { std.sys.Fs } {
+    if choice == ADD_WORD {
         app.add_own_word(app.file().word_in(place))
     } else {
         app.edit() { b => b.replace(place.from, place.to, choice, .None) }

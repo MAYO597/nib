@@ -273,7 +273,7 @@ test "any size and any input is safe" (seed: u64) {
             assert app.buffers[b].hidden_by(app.buffers[b].top.line).is_none()
             assert app.buffers[b].hidden_by(app.buffers[b].line_of(app.buffers[b].caret)).is_none()
             assert app.focus is .Text || !(app.find_rows is .Closed)
-            assert app.other != .Some(b) && (app.other ?? 0) < app.buffers.len()
+            assert app.other() != .Some(b) && (app.other() ?? 0) < app.buffers.len()
         }
     }
 }
@@ -434,17 +434,17 @@ test "completing words" {
         press_alt(mut app, '1')
         app.buffers[0].go_to(2, 3)
         press_ctrl(mut app, ' ')
-        assert app.words == ["reach", "record", "recon_far", "register"]
+        assert app.words.list == ["reach", "record", "recon_far", "register"]
         let g = drawn(mut app)
         let x = app.places().text_x
         assert screen_row(g, 4)[0..60].contains("reach")
         assert style_at(g, x + 2, 4).bg == app.theme.palette().ink
         type_keys(mut app, "c")
-        assert app.words == ["record", "recon_far"]
+        assert app.words.list == ["record", "recon_far"]
         app.key(terminal.KEY_DOWN, 0)
         app.key(terminal.KEY_TAB, 0)
         assert app.buffers[0].line_text(1) == "recon_far"
-        assert app.words.is_empty()
+        assert app.words.list.is_empty()
         app.key(terminal.KEY_ENTER, 0)
         type_keys(mut app, "reg")
         press_ctrl(mut app, ' ')

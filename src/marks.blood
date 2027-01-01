@@ -33,7 +33,7 @@ pub layer Git.System: Git needs { std.sys.Process, std.sys.Fs } {
 
 /// Asks git about the files in sight that it was not asked about yet.
 pub fn App.tend_marks(mut app: App) needs { Git } {
-    for tab in [app.current, app.other ?? app.current] {
+    for tab in app.tabs_in_sight() {
         if app.buffers[tab].base_known { continue }
         let path = app.buffers[tab].path.clone()
         app.buffers[tab].set_base(if path.is_empty() { .None } else { Git.base(path) })

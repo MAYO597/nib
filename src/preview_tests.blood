@@ -58,10 +58,10 @@ test "only Markdown has a preview, and it takes the place of the other side" {
         assert app.message == "Only Markdown files have a preview"
         app.show_tab(1)
         app.run(.Split)
-        assert app.other.is_some()
+        assert app.other().is_some()
         app.run(.Preview)
-        assert app.other.is_none() && app.previews()
+        assert app.other().is_none() && app.previews()
         app.run(.Split)
-        assert app.other.is_some() && !app.previews()
+        assert app.other().is_some() && !app.previews()
     }
 }

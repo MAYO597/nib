@@ -62,7 +62,7 @@ pub fn App.draw(mut app: App, mut g: terminal.Grid) {
     if app.settings.open {
         app.draw_settings(mut g, c)
     } else {
-        if app.divider().is_some() && app.other is .Some(other) {
+        if app.divider().is_some() && app.other() is .Some(other) {
             app.buffers[other].keep_in_range(app.frame_of(other))
             app.draw_text(mut g, c, other)
         }
@@ -82,7 +82,7 @@ pub fn App.draw(mut app: App, mut g: terminal.Grid) {
         app.draw_search(mut g, c)
     }
     app.draw_bar(mut g, c)
-    if !app.words.is_empty() { app.draw_words(mut g, c) }
+    if !app.words.list.is_empty() { app.draw_words(mut g, c) }
     if app.menu is .Some(menu) { app.draw_menu(mut g, c, menu) }
 }
 
@@ -126,7 +126,7 @@ priv fn App.draw_tabs(mut app: App, mut g: terminal.Grid, c: Palette) {
     for i in first..app.buffers.len() {
         let width = widths[i] - 1
         if x + width > edge && i != app.current { break }
-        let beside = app.other == .Some(i) && app.divider().is_some()
+        let beside = app.other() == .Some(i) && app.divider().is_some()
         let style = if i == app.current { pen(c.back, c.ink) } else if beside { pen(c.ink, c.hit) } else { pen(c.dim, c.back) }
         let room = std.num.min<u64>(width, less(edge, x))
         if room < 5 { break }

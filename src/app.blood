@@ -19,9 +19,7 @@ pub struct App {
     pub rows: u64
     pub buffers: Vec<Buffer>
     pub current: u64 = 0
-    /// The tab on the other side of a split view, and whether the current one is on the right.
-    pub other: Option<u64> = .None
-    pub right: bool = false
+    pub beside: Side = .Nothing
     pub listed: Vec<Listed> = []
     pub panel: bool
     pub panel_top: u64 = 0
@@ -50,7 +48,6 @@ pub struct App {
     /// Where the trash is, and the seconds east of UTC here.
     pub trash: str = ""
     pub zone: i64 = 0
-    /// The preview of a Markdown file, which takes the place of the other side.
     pub preview: Preview = Preview {}
     /// The block of columns that is selected, if it still is.
     pub block: Option<Block> = .None
@@ -60,9 +57,8 @@ pub struct App {
     pub after: Then = .Stay
     /// The results of the last folder search.
     pub last_found: Prompt = Prompt {}
-    /// The words to pick from, and the picked one.
-    pub words: Vec<str> = []
-    pub word: u64 = 0
+    /// The words to pick from at the cursor.
+    pub words: Words = Words {}
     /// The cell the cursor was last drawn at.
     pub caret_cell: Option<(u64, u64)> = .None
     /// The path to save to instead of the file's own, during `save as`.
@@ -93,6 +89,11 @@ pub struct App {
     pub outbox: str = ""
     pub done: bool = false
 }
+
+/// What is beside the current tab: another one, or the preview of a Markdown file, which is always on the
+/// right. `right` says that the current tab is the one on the right.
+@derive(Copy, Eq, Show)
+pub enum Side { Nothing, Tab { index: u64, right: bool }, Preview }
 
 /// `files` must not be empty.
 pub fn App.new(move config: Config, move files: Vec<Buffer>, cols: u64, rows: u64) -> App {
@@ -144,6 +145,9 @@ pub fn App.file(app: App) -> view Buffer from { app } { app.buffers[app.current]
 
 pub fn less(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
 
+/// Where a list starts after scrolling it `lines` rows. Drawing it keeps that in range.
+pub fn scrolled(top: u64, down: bool, lines: u64) -> u64 { if down { top + lines } else { less(top, lines) } }
+
 // Places on the screen
 
 /// Where the parts of the screen are. What is beside the files panel goes from column `left` up to
@@ -161,7 +165,8 @@ pub fn App.places_of(app: App, tab: u64) -> Places {
     let x = left
     let end = less(right, 4)
     if app.divider() is .Some(middle) {
-        if (tab == app.current) == app.right { x = middle + 1 } else { end = middle - 1 }
+        let current_right = app.beside is .Tab { right, .. } && right
+        if (tab == app.current) == current_right { x = middle + 1 } else { end = middle - 1 }
     }
     let lines = app.buffers[tab].line_count()
     let numbers: u64 = if app.style(tab).line_numbers { std.num.max<u64>("$lines".len(), 4) } else { 0 }
@@ -171,6 +176,16 @@ pub fn App.places_of(app: App, tab: u64) -> Places {
         text_width: std.num.max<u64>(less(end, text_x), 1),
         height: std.num.max<u64>(less(app.rows, TEXT_Y + 2 + app.strip()), 1),
     }
+}
+
+/// The tab on the other side of a split view.
+pub fn App.other(app: App) -> Option<u64> { if app.beside is .Tab { index, .. } { .Some(index) } else { .None } }
+
+/// The current tab, and the one on the other side when there is room for it.
+pub fn App.tabs_in_sight(app: App) -> Vec<u64> {
+    let tabs = [app.current]
+    if app.divider().is_some() && app.other() is .Some(other) { tabs.push(other) }
+    tabs
 }
 
 pub fn App.panel_width(app: App) -> u64 { app.config.number(.PanelWidth) }
@@ -186,7 +201,7 @@ priv fn App.beside_panel(app: App) -> (u64, u64) {
 pub fn App.divider(app: App) -> Option<u64> {
     let (left, right) = app.beside_panel()
     let width = less(right, left + 4)
-    if (app.other.is_none() && !app.previews()) || width < 2 * LEAST_SIDE { .None } else { .Some(left + (width - 1) / 2) }
+    if (app.other().is_none() && !app.previews()) || width < 2 * LEAST_SIDE { .None } else { .Some(left + (width - 1) / 2) }
 }
 
 /// A side of a split view is at least this wide.

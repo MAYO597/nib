@@ -15,7 +15,6 @@ priv struct Shown { source: u64, pieces: Vec<Piece> }
 priv struct Made { tab: u64, revision: u64, width: u64 }
 
 pub struct Preview {
-    pub open: bool = false
     priv rows: Vec<Shown> = []
     priv made: Option<Made> = .None
     /// The first row in sight, and the first line and the line of the cursor it goes with.
@@ -24,27 +23,19 @@ pub struct Preview {
 }
 
 /// Whether the preview is beside the text. It stays away from files that are no Markdown.
-pub fn App.previews(app: App) -> bool { app.preview.open && app.file().is_markdown() }
+pub fn App.previews(app: App) -> bool { app.beside is .Preview && app.file().is_markdown() }
 
 pub fn App.toggle_preview(mut app: App) {
     if app.previews() {
-        app.preview.open = false
+        app.beside = .Nothing
+        app.follow_cursor()
     } else if !app.file().is_markdown() {
         app.message = "Only Markdown files have a preview"
     } else {
-        // It takes the place of the other side.
-        app.other = .None
-        app.right = false
-        app.preview = Preview { open: true }
-        if app.divider().is_none() {
-            app.preview.open = false
-            app.message = "The window is too narrow"
-        }
+        app.preview = Preview {}
+        app.open_beside(.Preview)
     }
-    app.follow_cursor()
 }
-
-pub fn App.scroll_preview(mut app: App, down: bool, lines: u64) { app.preview.top = if down { app.preview.top + lines } else { less(app.preview.top, lines) } }
 
 /// Draws the preview to the right of column `middle`.
 pub fn App.draw_preview(mut app: App, mut g: terminal.Grid, c: Palette, middle: u64) {

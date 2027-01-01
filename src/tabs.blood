@@ -5,7 +5,7 @@ namespace nib
 pub struct Listed { pub path: str, pub name: str, pub folder: str }
 
 pub fn App.show_tab(mut app: App, index: u64) {
-    if app.other == .Some(index) { app.switch_side() }
+    if app.other() == .Some(index) { app.switch_side() }
     app.current = index
     app.settings.open = false
     app.message = ""
@@ -17,20 +17,22 @@ pub fn App.show_tab(mut app: App, index: u64) {
 
 /// Opens a second tab beside the current one, or closes the side without the cursor.
 pub fn App.toggle_split(mut app: App) {
-    if app.other.is_some() {
-        app.other = .None
-        app.right = false
+    if app.other().is_some() {
+        app.beside = .Nothing
         return
     }
     if app.buffers.len() < 2 {
         app.message = "Open a second file first"
         return
     }
-    app.preview.open = false
-    app.other = .Some((app.current + 1) % app.buffers.len())
-    app.right = false
+    app.open_beside(.Tab { index: (app.current + 1) % app.buffers.len(), right: false })
+}
+
+/// Puts `side` beside the current tab, in the place of what is there, if the window has room for it.
+pub fn App.open_beside(mut app: App, side: Side) {
+    app.beside = side
     if app.divider().is_none() {
-        app.other = .None
+        app.beside = .Nothing
         app.message = "The window is too narrow"
     }
     app.follow_cursor()
@@ -38,13 +40,12 @@ pub fn App.toggle_split(mut app: App) {
 
 /// Moves the cursor to the other side of a split view.
 pub fn App.switch_side(mut app: App) {
-    let .Some(other) = app.other else {
+    let .Tab { index, right } = app.beside else {
         app.message = "There is no other side"
         return
     }
-    app.other = .Some(app.current)
-    app.current = other
-    app.right = !app.right
+    app.beside = .Tab { index: app.current, right: !right }
+    app.current = index
     app.words.clear()
     app.pressed = .None
 }
@@ -54,15 +55,14 @@ pub fn App.switch_side(mut app: App) {
 priv fn App.remove_tab(mut app: App, index: u64) -> bool {
     let _ = try app.buffers.remove(index)
     app.search.seen = .None
-    if app.other is .Some(other) {
+    if app.beside is .Tab { index: other, right } {
         if other == index || app.current == index {
-            app.current = if other == index { app.current } else { other }
-            app.other = .None
-            app.right = false
+            if app.current == index { app.current = other }
+            app.beside = .Nothing
             if app.current > index { app.current -= 1 }
             return false
         }
-        if other > index { app.other = .Some(other - 1) }
+        if other > index { app.beside = .Tab { index: other - 1, right } }
     }
     if index < app.current { app.current -= 1 } else if index == app.current { return true }
     false
@@ -73,7 +73,7 @@ pub fn App.move_tab(mut app: App, from: u64, to: u64) {
     let .Some(moved) = (try app.buffers.remove(from)).ok() else { return }
     let _ = try app.buffers.insert(to, moved)
     app.current = moved_index(app.current, from, to)
-    if app.other is .Some(other) { app.other = .Some(moved_index(other, from, to)) }
+    if app.beside is .Tab { index, right } { app.beside = .Tab { index: moved_index(index, from, to), right } }
     app.search.seen = .None
 }
 

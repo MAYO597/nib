@@ -66,7 +66,7 @@ test "fixing a mistake, and adding a word of your own" {
         app.run(.Spelling)
         let _ = app.tend_spelling()
         assert app.file().selected() == "goood"
-        assert app.words == ["good", "goad", "Add to my words"]
+        assert app.words.list == ["good", "goad", "Add to my words"]
         app.key(terminal.KEY_ENTER, 0)
         assert app.file().text() == "this good text nibb\n"
         app.run(.Spelling)

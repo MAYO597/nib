@@ -227,13 +227,6 @@ priv fn App.pick(mut app: App, down: bool) {
     if at >= app.prompt.top + room { app.prompt.top = at + 1 - room }
 }
 
-pub fn App.scroll_list(mut app: App, down: bool) {
-    let room = app.list_room()
-    let lines = app.config.number(.WheelLines)
-    let top = app.prompt.top
-    app.prompt.top = if down { std.num.min<u64>(top + lines, less(app.prompt.shown.len(), room)) } else { less(top, lines) }
-}
-
 /// Completes what is typed: with the picked entry, or as far as all entries agree.
 priv fn App.complete(mut app: App) needs { std.sys.Fs } {
     if app.prompt.shown.is_empty() { return }

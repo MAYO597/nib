@@ -38,7 +38,7 @@ pub fn App.key(mut app: App, code: u32, mods: u8) needs { std.sys.Fs, Clipboard 
     app.menu = .None
     if app.wants.is_none() { app.node = "" }
     if app.key_words(key_of(code), mods) { return }
-    let had_words = !app.words.is_empty()
+    let had_words = !app.words.list.is_empty()
     app.words.clear()
     if code == terminal.KEY_ESCAPE {
         if !had_menu { app.step_back() }
