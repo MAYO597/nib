@@ -13,7 +13,7 @@ pub fn open_file(path: str) -> Opened needs { std.sys.Fs } {
     try {
         let real = std.path.resolve(path)?
         if !std.sys.Fs.exists(real)? {
-            if std.os.windows() && is_bad_windows_name(name_of(path)) { return .Refused { why: BAD_NAME } }
+            if std.os.windows() && is_bad_windows_name(name_of(slashes(path))) { return .Refused { why: BAD_NAME } }
             return if std.sys.Fs.exists(folder_of(real))? { .New } else { .Refused { why: NO_FOLDER } }
         }
         match std.sys.Fs.stat(real)?.kind {

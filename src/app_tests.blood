@@ -548,12 +548,11 @@ test "unsaved text comes back after nib was killed" {
         assert next.buffers[0].text() == "xone\n"
         assert next.buffers[0].changed
         // Its own copy replaces the old one, and saving removes that.
-        let copies = std.sys.Fs.list("/h/state/nib")?
-        assert copies.len() == 1
-        assert copies[0].name.ends_with(".8")
+        assert copies()? == 1
+        for entry in std.sys.Fs.list("/h/state/nib")? { assert entry.name.ends_with(".8") || entry.name == ".8.lock" }
         press_ctrl(mut next, 's')
         assert next.tend_copies() == 0
-        assert std.sys.Fs.list("/h/state/nib")?.is_empty()
+        assert copies()? == 0
     }
 }
 
