@@ -113,6 +113,7 @@ test "the settings file keeps everything else" {
         click_on(mut app, "Tab width", "+")
         click_on(mut app, "Wrap", " on ")
         assert app.config.tab == 3 && app.config.wrap
+        app.key(terminal.KEY_END, 0)
         click_on(mut app, "Find in folder", "alt+f")
         press_alt(mut app, 'x')
         let text = saved()?
