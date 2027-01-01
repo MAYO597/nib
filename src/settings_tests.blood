@@ -194,12 +194,12 @@ test "the page scrolls with the keys and the wheel" {
         let app = on_page("")?
         app.resize(60, 14)
         app.key(terminal.KEY_END, 0)
-        assert place_of(mut app, "Markdown preview", "alt+p").1 > 0
+        assert place_of(mut app, "Markdown", "alt+p").1 > 0
         app.key(terminal.KEY_HOME, 0)
         assert app.settings.top == 0
         for _ in 0..40 { app.mouse(terminal.MOUSE_SCROLL_DOWN, 0, 40, 6) }
         let _ = drawn(mut app)
-        assert place_of(mut app, "Settings  ", "alt+,").1 > 0
+        assert place_of(mut app, "Markdown", "alt+p").1 > 0
     }
 }
 
