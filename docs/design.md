@@ -27,6 +27,9 @@ Small decisions that are easy to trip over when you change the code.
 - Save as is Alt+S, because many terminals cannot tell Ctrl+Shift+S from Ctrl+S.
 - Save as goes on with the new file; the old one stays as it was on disk. It asks before it replaces a
   file, and refuses one that is open in another tab.
+- The question about restoring unsaved text is the only one that makes way: any key or click that is not an
+  answer puts it off until the next start, and the copy stays. While you pick a file, nib only mentions the
+  text in the bottom bar and asks after Esc.
 - Comment marks follow the kind of file, and are `#` when nib does not know it. JSON has no comments.
   Ctrl+/ uncomments only when all selected lines are comments.
 - Ctrl+Backspace and Ctrl+Delete stop at the end of the line; there they only join it with the next.
