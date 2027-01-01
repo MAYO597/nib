@@ -1,0 +1,57 @@
+namespace nib
+
+test "text in every encoding comes back as it was" {
+    for encoding in ENCODINGS {
+        let text = if encoding is .Windows1252 { "café – €5\n" } else { "café 漢 🚀\n" }
+        let .Ok(bytes) = encoding.encode(text) else { assert false }
+        assert decode(bytes) is .Some((back, found)) && back == text && found == encoding
+    }
+}
+
+test "what is no text is refused" {
+    assert decode([0x7F, 0x45, 0x4C, 0x46, 0, 0xF0]).is_none()
+    // Half a character in UTF-16, and half of a pair.
+    assert decode([0xFF, 0xFE, 0x41]).is_none()
+    assert decode([0xFF, 0xFE, 0x00, 0xD8]).is_none()
+    assert decode([]) is .Some((text, encoding)) && text == "" && encoding == .Utf8
+}
+
+test "a character that does not fit is named" {
+    assert Encoding.Windows1252.encode("a€漢") is .Err(mark) && mark == "漢"
+}
+
+test "a file keeps its encoding, and nib asks when a character does not fit" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = one_file("one\n")?
+        std.sys.Fs.write("/h/labs/old.txt", [0x63, 0x61, 0x66, 0xE9, 0x0A])?
+        assert app.open_path("/h/labs/old.txt", .None)
+        assert app.file().text() == "café\n"
+        assert screen_row(drawn(mut app), 29).contains("Windows-1252")
+        type_keys(mut app, "é")
+        press_ctrl(mut app, 's')
+        assert std.sys.Fs.read("/h/labs/old.txt")? == [0xE9, 0x63, 0x61, 0x66, 0xE9, 0x0A]
+        type_keys(mut app, "漢")
+        press_ctrl(mut app, 's')
+        assert screen_row(drawn(mut app), 27).starts_with("  Windows-1252 has no “漢”")
+        app.key(terminal.KEY_ESCAPE, 0)
+        assert app.file().changed
+        press_ctrl(mut app, 's')
+        app.key('y', 0)
+        assert !app.file().changed
+        assert std.sys.Fs.read_text("/h/labs/old.txt")? == "é漢café\n"
+    }
+}
+
+test "picking another encoding counts as a change" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = one_file("one\n")?
+        app.run(.Encoding)
+        type_keys(mut app, "16 le")
+        app.key(terminal.KEY_ENTER, 0)
+        assert app.file().changed
+        press_ctrl(mut app, 's')
+        assert std.sys.Fs.read("/h/labs/a")? == [0xFF, 0xFE, 0x6F, 0, 0x6E, 0, 0x65, 0, 0x0A, 0]
+        app.check_disk()
+        assert app.message == "Saved"
+    }
+}

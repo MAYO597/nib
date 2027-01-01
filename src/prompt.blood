@@ -3,10 +3,27 @@ namespace nib
 
 /// What a prompt is for.
 @derive(Copy, Eq, Show)
-pub enum Wants { Line, Open, New, SaveAs, Rename, Folder }
+pub enum Wants {
+    Line, Open, New, SaveAs, Rename, Folder
+    /// One of a list, by a part of its name. See `App.picks`.
+    Command, File, Recent, Symbol, Bookmark, Snippet, Encoding
+}
 
-/// A row of the list: a file or folder, or a line that a folder search found at `place`.
-pub struct Entry { pub name: str, pub folder: bool, pub place: Option<Place> = .None }
+/// A row of the list, with a `note` at its end.
+pub struct Entry { pub name: str, pub note: str = "", pub folder: bool = false, pub take: Take = .Path }
+
+/// What happens when a row is taken.
+pub enum Take {
+    /// The name goes on with the path that is typed.
+    Path
+    Found { place: Place }
+    Run { command: Command }
+    Open { path: str }
+    /// Goes to a line of a tab, both counted from 0.
+    Go { tab: u64, line: u64 }
+    Insert { snippet: str }
+    Encode { encoding: Encoding }
+}
 
 /// Where a result of a folder search is: a line, and the bytes of the match.
 pub struct Place { pub path: str, pub line: u64, pub hit: Hit }
@@ -33,7 +50,7 @@ priv const FOUND_ROWS: u64 = 14
 pub fn App.list_room(app: App) -> u64 {
     let room = less(app.places().height, 2)
     if app.picking_first() { return room }
-    std.num.min<u64>(if app.wants == .Some(.Folder) { FOUND_ROWS } else { LIST_ROWS }, room)
+    std.num.min<u64>(if app.lists_files() { LIST_ROWS } else { FOUND_ROWS }, room)
 }
 
 /// The folder a prompt starts in: that of the right-clicked or the current file.
@@ -56,6 +73,7 @@ pub fn App.toggle_prompt(mut app: App, wants: Wants, closed: Option<Wants>) need
 priv fn App.open_prompt(mut app: App, wants: Wants) needs { std.sys.Fs } {
     let picked = first_line(app.file().selected())
     if !(app.find_rows is .Closed) { app.close_search() }
+    if wants.is_pick() { return app.open_picks(wants) }
     let text = match wants {
         .Line => "",
         .Open | .New => app.short_path(app.near(), true),
@@ -65,7 +83,7 @@ priv fn App.open_prompt(mut app: App, wants: Wants) needs { std.sys.Fs } {
             app.short_path(app.file().path, false)
         },
         .Rename => name_of(app.subject()),
-        .Folder => picked,
+        _ => picked,
     }
     if wants is .Rename && text.is_empty() {
         app.message = "Save it first"
@@ -172,23 +190,27 @@ pub fn entries_of(path: str) -> Vec<Entry> needs { std.sys.Fs } {
         if folder {
             folders.push(Entry { name: entry.name.clone(), folder })
         } else {
-            files.push(Entry { name: entry.name.clone(), folder })
+            files.push(Entry { name: entry.name.clone() })
         }
     }
     for file in files { folders.push(file.clone()) }
     folders
 }
 
-pub fn App.key_prompt(mut app: App, key: Key, typed: bool) needs { std.sys.Fs } {
+pub fn App.key_prompt(mut app: App, key: Key, typed: bool) needs { std.sys.Fs, Clipboard } {
     match key {
         .Enter => return app.submit_prompt(),
         .Down => return app.pick(true),
         .Up => return app.pick(false),
-        .Tab => return if app.lists_files() { app.complete() },
+        .Tab => return if app.lists_files() { app.complete() } else { app.pick(true) },
         _ => {},
     }
     if !app.prompt.field.key(key, typed) { return }
-    if app.wants == .Some(.Folder) { app.forget_found() } else { app.update_list() }
+    match app.wants {
+        .Some(.Folder) => app.forget_found(),
+        .Some(wants) if wants.is_pick() => app.narrow(),
+        _ => app.update_list(),
+    }
 }
 
 /// Picks the next or the previous entry of the list, and scrolls to it.
@@ -237,18 +259,21 @@ priv fn App.type_path(mut app: App, text: str) needs { std.sys.Fs } {
 }
 
 /// Goes into the folder at `index` of the list, or opens the file.
-pub fn App.take_entry(mut app: App, index: u64) needs { std.sys.Fs } {
+pub fn App.take_entry(mut app: App, index: u64) needs { std.sys.Fs, Clipboard } {
     if index >= app.prompt.shown.len() { return }
-    let found = app.prompt.shown[index].place.clone()
-    if found is .Some(place) { return app.go_to_found(index, place) }
-    let (folder, _) = halves(app.prompt.field.text)
     let entry = app.prompt.shown[index].clone()
+    match entry.take {
+        .Path => {},
+        .Found { place } => return app.go_to_found(index, place),
+        _ => return app.take_pick(entry.take),
+    }
+    let (folder, _) = halves(app.prompt.field.text)
     app.type_path("$folder${entry.name}${if entry.folder { "/" } else { "" }}")
     if !entry.folder { app.submit_prompt() }
 }
 
 /// Does what the prompt is for. It stays open when that does not work, so the text can be changed.
-pub fn App.submit_prompt(mut app: App) needs { std.sys.Fs } {
+pub fn App.submit_prompt(mut app: App) needs { std.sys.Fs, Clipboard } {
     let .Some(wants) = app.wants else { return }
     if app.prompt.picked is .Some(index) { return app.take_entry(index) }
     let text = app.prompt.field.text.clone()
@@ -265,6 +290,8 @@ pub fn App.submit_prompt(mut app: App) needs { std.sys.Fs } {
             }
         },
         .SaveAs => if app.typed_path(text) is .Some(path) { app.save_as(path) },
+        // Without a picked row there is none.
+        _ => app.message = "Nothing like that in the list",
     }
 }
 
@@ -280,7 +307,7 @@ priv fn App.typed_path(mut app: App, text: str) -> Option<str> needs { std.sys.F
     .None
 }
 
-priv fn App.submit_open(mut app: App, path: str) needs { std.sys.Fs } {
+priv fn App.submit_open(mut app: App, path: str) needs { std.sys.Fs, Clipboard } {
     let (file, spot) = split_spot(path)
     // The start of a name is enough. New is there to make a file.
     if spot.is_none() && !is_there(file) && !app.prompt.shown.is_empty() { return app.take_entry(0) }

@@ -1,0 +1,95 @@
+namespace nib
+
+/// Knows four words.
+pub layer Speller.Four: Speller {
+    fn check(language: str, words: Vec<str>) -> Checked {
+        if language != "en_US" { return .Failed { why: "no $language" } }
+        let known: Vec<str> = ["this", "is", "good", "text"]
+        .Unknown { words: words.filter { word => !known.contains(std.text.lower(word)) } }
+    }
+    fn suggest(_language: str, _word: str) -> Vec<str> { ["good", "goad"] }
+}
+
+priv fn spelled(name: str, text: str) -> App {
+    let config = Config.standard()
+    config.put(.Spell, "en_US")
+    let app = App.new(config, [Buffer.new("/h/labs/$name", name, "~/labs", text)], 80, 24)
+    app.config_path = "/h/.config/nib/config.toml"
+    app
+}
+
+priv fn wrong_words(mut app: App) -> Vec<str> needs { Speller, std.sys.Fs } {
+    let _ = app.tend_spelling()
+    app.now += 1_000_000_000
+    let _ = app.tend_spelling()
+    let words: Vec<str> = []
+    for line in 0..app.file().line_count() {
+        for place in app.mistakes_in(0, line) { words.push(app.file().text()[place.from..place.to].clone()) }
+    }
+    words
+}
+
+test "suggestions as hunspell writes them" {
+    assert read_suggestions("@(#) Ispell\n& helo 2 1: hello, help\n\n") == ["hello", "help"]
+    assert read_suggestions("@(#) Ispell\n# qqq 1\n\n").is_empty()
+}
+
+test "words in text, but not names, paths and code" {
+    provide { std.sys.MemFs, Speller.Four } {
+        let app = spelled("a.txt", "This is goood text, NASA iPhone x2 /usr/locl a.b me@home.nl wrnog’s end.\n")
+        app.buffers[0].move_to(3, false)
+        assert wrong_words(mut app) == ["goood", "wrnog’s", "end"]
+        let md = spelled("a.md", "goood `cde` text\n```\nfnord\n```\n")
+        assert wrong_words(mut md) == ["goood"]
+        let code = spelled("a.rs", "let fnord = 1 // goood text\n")
+        assert wrong_words(mut code) == ["goood"]
+    }
+}
+
+test "the word at the cursor waits, and a mistake is underlined" {
+    provide { std.sys.MemFs, Speller.Four } {
+        let app = spelled("a.txt", "goood text\n")
+        app.buffers[0].move_to(5, false)
+        assert wrong_words(mut app).is_empty()
+        app.buffers[0].move_to(7, false)
+        assert wrong_words(mut app) == ["goood"]
+        let g = drawn(mut app)
+        let p = app.places()
+        assert terminal.attr_has(style_at(g, p.text_x, TEXT_Y).attr, terminal.ATTR_UNDERLINE)
+        assert !terminal.attr_has(style_at(g, p.text_x + 6, TEXT_Y).attr, terminal.ATTR_UNDERLINE)
+    }
+}
+
+test "fixing a mistake, and adding a word of your own" {
+    provide { std.sys.MemFs, Clipboard.Absent, Speller.Four } {
+        let app = spelled("a.txt", "this goood text nibb\n")
+        app.run(.Spelling)
+        let _ = app.tend_spelling()
+        assert app.file().selected() == "goood"
+        assert app.words == ["good", "goad", "Add to my words"]
+        app.key(terminal.KEY_ENTER, 0)
+        assert app.file().text() == "this good text nibb\n"
+        app.run(.Spelling)
+        let _ = app.tend_spelling()
+        assert app.file().selected() == "nibb"
+        app.key(terminal.KEY_UP, 0)
+        app.key(terminal.KEY_ENTER, 0)
+        assert app.message == "Added nibb"
+        assert std.sys.Fs.read_text("/h/.config/nib/words")? == "nibb\n"
+        app.run(.Spelling)
+        let _ = app.tend_spelling()
+        assert app.message == "No spelling mistakes"
+    }
+}
+
+test "a missing dictionary is named once" {
+    provide { std.sys.MemFs, Speller.Four } {
+        let app = spelled("a.txt", "goood\n")
+        app.config.put(.Spell, "nl_NL")
+        assert wrong_words(mut app).is_empty()
+        assert app.message == "no nl_NL"
+        app.message = ""
+        let _ = app.tend_spelling()
+        assert app.message == ""
+    }
+}

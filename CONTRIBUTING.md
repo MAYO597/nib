@@ -24,14 +24,18 @@ Every pull request runs the same commands.
 | `app.blood` | the state of nib, where the parts of the screen are, and the commands |
 | `keys.blood`, `mouse.blood` | what keys, clicks and drags do |
 | `view.blood`, `layout.blood` | drawing the screen, and where each character of a file is on it |
-| `buffer.blood`, `cursors.blood` | the text of a file, undo, selections and several cursors |
+| `buffer.blood`, `cursors.blood`, `columns.blood` | the text of a file, undo, selections, several cursors and blocks of columns |
+| `lines.blood`, `folds.blood`, `pins.blood` | commands for whole lines, folding, and bookmarks; what moves along with an edit |
+| `snippets.blood`, `macros.blood` | snippets, and recorded keys |
 | `tabs.blood`, `tree.blood` | the open files, the split view and the folder tree |
 | `save.blood`, `ask.blood` | saving, copies of unsaved text, and the questions nib asks |
 | `find_bar.blood`, `search.blood` | the find and replace rows, and the search itself |
 | `prompt.blood`, `folder.blood`, `field.blood` | asking for a file, a line or a name, finding in a folder, and the line you type in |
+| `pick.blood`, `symbols.blood` | the lists to pick from, and finding functions and headings |
 | `words.blood`, `marks.blood`, `paint.blood` | completion, git marks, bold and dimmed code |
-| `files.blood`, `memory.blood`, `sudo.blood` | reading and writing files, what nib keeps between runs, files only root may write |
-| `config.blood`, `settings.blood`, `theme.blood` | the settings file, the settings page, and the themes and their colours |
+| `spelling.blood`, `preview.blood` | spell check, and the Markdown preview |
+| `files.blood`, `encoding.blood`, `memory.blood`, `sudo.blood` | reading and writing files, what nib keeps between runs, files only root may write |
+| `config.blood`, `settings.blood`, `theme.blood` | the settings file, the settings page, and the themes and their colors |
 | `clipboard.blood` | the clipboard |
 
 The tests are next to the code, in `*_tests.blood`. Most of them press keys and click on a screen in memory, so

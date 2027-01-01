@@ -1,0 +1,86 @@
+/// Selecting a block of columns: the same columns in several lines, where each line gets a cursor.
+namespace nib
+
+/// A place by line and column. The column may be past the end of the line.
+@derive(Copy, Eq, Show)
+pub struct Cell { pub line: u64, pub col: u64 }
+
+/// A block between two corners, of which the cursor is at `end`.
+pub struct Block {
+    priv tab: u64
+    priv corner: Cell
+    priv end: Cell
+    /// The selections it gave. Once the text has others, the block is over.
+    priv made: Vec<Sel>
+}
+
+/// The cell of byte `at` when lines do not wrap.
+pub fn Buffer.cell_of(b: Buffer, at: u64, frame: Frame) -> Cell {
+    let (row, col) = b.place_of(at, Frame { wrap: false, ..frame })
+    Cell { line: row.line, col }
+}
+
+/// Selects what is between two corners in each line in sight. Lines that end before the block stay out of it.
+priv fn Buffer.select_block(mut b: Buffer, corner: Cell, end: Cell, frame: Frame) {
+    let flat = Frame { wrap: false, ..frame }
+    let (left, right) = (std.num.min<u64>(corner.col, end.col), std.num.max<u64>(corner.col, end.col))
+    let sels: Vec<Sel> = []
+    let line = std.num.min<u64>(corner.line, end.line)
+    loop {
+        let size = b.cell_of(b.line_end(line), flat).col
+        if size > left || (size == left && left == right) {
+            let row = Row { line, sub: 0 }
+            let (from, to) = (b.byte_at(row, left, flat), b.byte_at(row, right, flat))
+            sels.push(if corner.col <= end.col { Sel { anchor: from, caret: to } } else { Sel { anchor: to, caret: from } })
+        }
+        let .Some(next) = b.line_below(line) else { break }
+        if next > std.num.max<u64>(corner.line, end.line) { break }
+        line = next
+    }
+    if sels.is_empty() { return }
+    b.single()
+    b.set_selections(sels, if end.line < corner.line { 0 } else { sels.len() - 1 })
+    b.run = .None
+}
+
+pub fn App.set_block(mut app: App, corner: Cell, end: Cell) {
+    let frame = app.frame()
+    app.buffers[app.current].select_block(corner, end, frame)
+    app.block = .Some(Block { tab: app.current, corner, end, made: app.file().selections().0 })
+}
+
+/// The corners of the block that is selected now, or those of the selection.
+priv fn App.corners(app: App) -> (Cell, Cell) {
+    if app.block is .Some(block) && block.tab == app.current && block.made == app.file().selections().0 { return (block.corner, block.end) }
+    (app.file().cell_of(app.file().anchor, app.frame()), app.file().cell_of(app.file().caret, app.frame()))
+}
+
+/// Moves the corner with the cursor one line or column.
+pub fn App.grow_block(mut app: App, key: Key) {
+    let (corner, end) = app.corners()
+    match key {
+        .Up => end.line = app.file().line_above(end.line) ?? end.line,
+        .Down => end.line = app.file().line_below(end.line) ?? end.line,
+        .Left => end.col = less(end.col, 1),
+        .Right => {
+            let widest: u64 = 0
+            for line in std.num.min<u64>(corner.line, end.line)..=std.num.max<u64>(corner.line, end.line) {
+                widest = std.num.max<u64>(widest, app.file().cell_of(app.file().line_end(line), app.frame()).col)
+            }
+            end.col = std.num.min<u64>(end.col + 1, widest)
+        },
+        _ => return,
+    }
+    app.set_block(corner, end)
+}
+
+/// Turns the selection into the block between its ends.
+pub fn App.select_columns(mut app: App) {
+    if !app.file().has_selection() {
+        app.message = "Select from one corner to the other first"
+        return
+    }
+    let (corner, end) = app.corners()
+    app.set_block(corner, end)
+    app.follow_cursor()
+}

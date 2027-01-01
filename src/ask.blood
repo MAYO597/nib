@@ -6,9 +6,9 @@ pub enum Answer { Yes, No, Cancel }
 
 /// What nib is asking: about unsaved changes before it closes a file or quits, about a file that
 /// another program changed before it saves, about a file that is in the way of `save as`, about a
-/// file only root may write, about a copy of unsaved text it found, or about throwing a file away.
+/// file only root may write, about text that does not fit the file's encoding, about a copy of unsaved text it found, or about throwing a file away.
 @derive(Copy, Eq, Show)
-pub enum Asking { Close, Quit, Overwrite { then: Then }, SaveOver { then: Then }, Sudo { then: Then }, Restore, Trash, Forever }
+pub enum Asking { Close, Quit, Overwrite { then: Then }, SaveOver { then: Then }, Sudo { then: Then }, Unfit { then: Then }, Restore, Trash, Forever }
 
 /// What to do once a file is saved.
 @derive(Copy, Eq, Show)
@@ -36,6 +36,9 @@ pub fn App.question(app: App, asking: Asking) -> (str, Vec<Choice>) {
         ]),
         .Sudo { .. } => ("${name_of(app.target())} needs root to save", [
             Choice { label: "use sudo", key: "Y", answer: .Yes }, cancel,
+        ]),
+        .Unfit { .. } => ("${app.file().encoding.label()} has no “${app.missing_mark()}”", [
+            Choice { label: "save as UTF-8", key: "Y", answer: .Yes }, cancel,
         ]),
         .Restore => ("restore unsaved changes to $name?", [
             Choice { label: "restore", key: "Y", answer: .Yes }, Choice { label: "discard", key: "N", answer: .No },
@@ -95,6 +98,11 @@ pub fn App.answer(mut app: App, answer: Answer) needs { std.sys.Fs } {
             app.finish(saved, then)
         },
         .SaveOver { then } => {
+            let saved = answer is .Yes && app.write_file(then)
+            app.finish(saved, then)
+        },
+        .Unfit { then } => {
+            if answer is .Yes { app.buffers[app.current].set_encoding(.Utf8) }
             let saved = answer is .Yes && app.write_file(then)
             app.finish(saved, then)
         },

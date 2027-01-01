@@ -4,7 +4,7 @@ namespace nib
 priv const USAGE: str = "usage: nib [FILE[:LINE] | FOLDER | -]...\n\nOpens each file in a tab, at the line if there is one. A file that does not exist yet is made when you save it.\nWithout a file, nib lists the files in this or the given folder to pick from. With - it opens what is piped in.\nSettings are in ~/.config/nib/config.toml.\n"
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, Clipboard.System, Git.System } {
+    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, Clipboard.System, Git.System, Speller.Hunspell } {
         try { start()? } catch {
             std.sys.IoError { path, kind } => {
                 std.sys.Stdio.eprintln("nib: ${printable(path)}: ${kind.message()}")
@@ -16,7 +16,7 @@ pub fn main() -> u8 {
 
 priv fn start() -> u8
     needs {
-        std.sys.Fs, std.sys.FsSys, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Signals, std.sys.Clock, Clipboard, Git, std.os.Libc, std.os.ExitCleanup, terminal.HostSys,
+        std.sys.Fs, std.sys.FsSys, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Signals, std.sys.Clock, Clipboard, Git, Speller, std.os.Libc, std.os.ExitCleanup, terminal.HostSys,
     }
     fails { std.sys.IoError }
 {
@@ -39,12 +39,9 @@ priv fn start() -> u8
                 std.sys.Stdio.eprintln("nib: nothing is piped in")
                 return 2
             }
-            let text = try { std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()? } catch {
-                std.Malformed { .. } => {
-                    std.sys.Stdio.eprintln("nib: what is piped in $NOT_TEXT")
-                    return 1
-                },
-                e => fail e,
+            let .Some((text, _)) = decode(std.sys.Stdio.read_all_bytes(std.u64.MAX)?) else {
+                std.sys.Stdio.eprintln("nib: what is piped in $NOT_TEXT")
+                return 1
             }
             keys = std.os.into_raw(std.sys.Fs.open("/dev/tty", std.sys.OpenHow.ReadWrite)?)
             spots.push(.None)
@@ -60,9 +57,9 @@ priv fn start() -> u8
         let twice = false
         for b in files { if std.path.normalize(b.path) == clean { twice = true } }
         if twice { continue }
-        let text = match open_file(path) {
-            .Text { text } => text,
-            .New => "",
+        let (text, encoding): (str, Encoding) = match open_file(path) {
+            .Text { text, encoding } => (text, encoding),
+            .New => ("", .Utf8),
             .Refused { why } => {
                 std.sys.Stdio.eprintln("nib: ${printable(given)}: $why")
                 return 1
@@ -70,7 +67,7 @@ priv fn start() -> u8
         }
         let folder = std.path.parent(clean) ?? "/"
         spots.push(spot)
-        files.push(Buffer.new(path, name_of(clean), short_folder(folder, home), text))
+        files.push(Buffer.new(path, name_of(clean), short_folder(folder, home), text, encoding))
     }
     let config_path = if home.is_empty() { "" } else { std.path.join(home, ".config/nib/config.toml") }
     let config = read_config(config_path)
@@ -81,10 +78,10 @@ priv fn start() -> u8
         let (last, at) = r.last_open()
         for i in 0..last.len() {
             // A file that is gone or is no text any more is left out.
-            let .Text { text } = open_file(last[i]) else { continue }
+            let .Text { text, encoding } = open_file(last[i]) else { continue }
             if i <= at { current = files.len() }
             spots.push(.None)
-            files.push(Buffer.new(last[i], name_of(last[i]), short_folder(std.path.parent(last[i]) ?? "/", home), text))
+            files.push(Buffer.new(last[i], name_of(last[i]), short_folder(std.path.parent(last[i]) ?? "/", home), text, encoding))
         }
     }
     // Without a file there is an empty text, and a list of files over it unless the settings say otherwise.
@@ -121,7 +118,7 @@ priv fn start() -> u8
         }
         spots.clear()
         let problem = "nib has no folder for its copy"
-        if app.memory is .Some(r) { problem = save_with_sudo(r.copy_of(app.buffers[app.current].path), app.target()) }
+        if app.memory is .Some(r) { problem = save_with_sudo(r.handed_off(app.buffers[app.current].path), app.target()) }
         app.end_sudo(problem)
         if app.done { return 0 }
     }
@@ -130,7 +127,7 @@ priv fn start() -> u8
 priv fn read_config(path: str) -> Config needs { std.sys.Fs } {
     if path.is_empty() { return Config.standard() }
     match open_file(path) {
-        .Text { text } => Config.parse(text),
+        .Text { text, .. } => Config.parse(text),
         .New => Config.standard(),
         .Refused { why } => {
             let config = Config.standard()
@@ -153,7 +150,7 @@ priv enum Ended { Done, Lost, NoTerminal, Sudo }
 
 /// Runs nib on the terminal, with the keys from descriptor `keys`. `spots` has where to start in each file, the first time.
 priv fn edit(mut app: App, spots: Vec<Option<(u64, u64)>>, keys: i32) -> Ended
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Clipboard, Git, std.os.Libc, std.os.ExitCleanup, terminal.HostSys }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Clipboard, Git, Speller, std.os.Libc, std.os.ExitCleanup, terminal.HostSys }
 {
     let host = terminal.host_open_fds(keys, 1, terminal.HostOptions { mouse: app.config.is_on(.Mouse) })
     if !host.is_tty() {
@@ -175,7 +172,7 @@ priv fn edit(mut app: App, spots: Vec<Option<(u64, u64)>>, keys: i32) -> Ended
         frame += 1
         app.now = std.perf.now_ns()
         app.clock = std.time.wall_ns()
-        let due = sooner(app.tend_files(), app.tend_copies())
+        let due = sooner(sooner(app.tend_files(), app.tend_copies()), app.tend_spelling())
         app.tend_session()
         app.tend_marks()
         app.draw(mut screen.grid)
@@ -223,7 +220,7 @@ pub fn App.event(mut app: App, event: terminal.Event, received: [u8]) needs { st
             let shortcut = (mods & terminal.MOD_CTRL) != 0 && code > 127 && code < 57344
             app.key(if shortcut { us_key ?? code } else { code }, mods)
         },
-        .Mouse { kind, button, col, row, .. } => app.mouse(kind, button, col.to_u64(), row.to_u64()),
+        .Mouse { kind, button, col, row, mods, .. } => app.mouse(kind, button, col.to_u64(), row.to_u64(), mods),
         .Paste { span } => {
             let from = span.off.to_u64()
             app.paste(std.text.from_utf8_lossy(received[from..from + span.len.to_u64()]))

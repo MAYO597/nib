@@ -44,7 +44,7 @@ test "a mistake is named and the rest still counts" {
     assert Config.parse("theme = \"blue\"\ntab = 8").number(.Tab) == 8
     assert Config.parse("tab = 0").number(.Tab) == 4
     assert Config.parse("[keys]\nsave = \"s\"").problem == "config.toml: save needs a key such as \"ctrl+s\""
-    assert Config.parse("colour = 1").problem == "config.toml: unknown setting colour"
+    assert Config.parse("color = 1").problem == "config.toml: unknown setting color"
     assert Config.parse("theme = ").problem.starts_with("config.toml line 1")
 }
 
@@ -107,7 +107,7 @@ test "settings for one kind of file" {
     assert c.style("Makefile").ruler == 80 && c.style("a.yaml").tab == 8
     assert Config.parse("[files.md]\nmouse = false").problem == "config.toml: mouse is for all files"
     assert Config.parse("[files.md]\ntab = 99").problem == "config.toml: files.md: tab is a number from 1 to 16"
-    assert Config.parse("[files.md]\ncolour = 1").problem == "config.toml: unknown setting files.md.colour"
+    assert Config.parse("[files.md]\ncolor = 1").problem == "config.toml: unknown setting files.md.color"
     assert Config.parse("[files]\nmd = 1").problem == "config.toml: files.md is a section"
     assert Config.parse("files = 1").problem == "config.toml: files is a [files] section"
 }

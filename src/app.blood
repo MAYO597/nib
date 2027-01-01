@@ -50,6 +50,12 @@ pub struct App {
     /// Where the trash is, and the seconds east of UTC here.
     pub trash: str = ""
     pub zone: i64 = 0
+    /// The preview of a Markdown file, which takes the place of the other side.
+    pub preview: Preview = Preview {}
+    /// The block of columns that is selected, if it still is.
+    pub block: Option<Block> = .None
+    pub recorder: Recorder = Recorder {}
+    pub spelling: Spelling = Spelling {}
     /// What to do after `save as`, when it came from closing a file without a name.
     pub after: Then = .Stay
     /// The results of the last folder search.
@@ -180,7 +186,7 @@ priv fn App.beside_panel(app: App) -> (u64, u64) {
 pub fn App.divider(app: App) -> Option<u64> {
     let (left, right) = app.beside_panel()
     let width = less(right, left + 4)
-    if app.other.is_none() || width < 2 * LEAST_SIDE { .None } else { .Some(left + (width - 1) / 2) }
+    if (app.other.is_none() && !app.previews()) || width < 2 * LEAST_SIDE { .None } else { .Some(left + (width - 1) / 2) }
 }
 
 /// A side of a split view is at least this wide.
@@ -317,6 +323,26 @@ pub fn App.run(mut app: App, command: Command) needs { std.sys.Fs, Clipboard } {
         .SaveAs => app.toggle_prompt(.SaveAs, open),
         .FindInFolder => app.toggle_prompt(.Folder, open),
         .Rename => app.toggle_prompt(.Rename, open),
+        .Commands => app.toggle_prompt(.Command, open),
+        .GoToFile => app.toggle_prompt(.File, open),
+        .Recent => app.toggle_prompt(.Recent, open),
+        .Symbols => app.toggle_prompt(.Symbol, open),
+        .Bookmarks => app.toggle_prompt(.Bookmark, open),
+        .Snippets => app.toggle_prompt(.Snippet, open),
+        .Encoding => app.toggle_prompt(.Encoding, open),
+        .Bookmark => app.message = if app.buffers[app.current].toggle_bookmark() { "Bookmark set" } else { "Bookmark cleared" },
+        .NextBookmark => app.next_bookmark(),
+        .Fold => app.toggle_fold(),
+        .FoldAll => app.toggle_folds(),
+        .Columns => app.select_columns(),
+        .Sort => if app.buffers[app.current].sort_lines() { app.follow_cursor() } else { app.message = "Select the lines to sort first" },
+        .Upper => app.edit_each() { b => b.change_case(true) },
+        .Lower => app.edit_each() { b => b.change_case(false) },
+        .Join => app.edit_each() { b => b.join_lines() },
+        .Record => app.toggle_recording(),
+        .Play => app.play_keys(),
+        .Spelling => app.spelling.wanted = true,
+        .Preview => app.toggle_preview(),
     }
 }
 

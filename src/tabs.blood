@@ -26,6 +26,7 @@ pub fn App.toggle_split(mut app: App) {
         app.message = "Open a second file first"
         return
     }
+    app.preview.open = false
     app.other = .Some((app.current + 1) % app.buffers.len())
     app.right = false
     if app.divider().is_none() {
@@ -116,18 +117,18 @@ pub fn App.open_path(mut app: App, path: str, spot: Option<(u64, u64)>) -> bool 
     }
     let (name, folder) = app.name_and_folder(path)
     let is_new = false
-    let text = match open_file(path) {
-        .Text { text } => text,
+    let (text, encoding): (str, Encoding) = match open_file(path) {
+        .Text { text, encoding } => (text, encoding),
         .New => {
             is_new = true
-            ""
+            ("", .Utf8)
         },
         .Refused { why } => {
             app.message = "$name: $why"
             return false
         },
     }
-    app.buffers.push(Buffer.new(path, name, folder, text))
+    app.buffers.push(Buffer.new(path, name, folder, text, encoding))
     app.show_tab(app.buffers.len() - 1)
     // The empty text nib starts with makes way for the first file.
     for i in 0..app.current {
@@ -141,11 +142,19 @@ pub fn App.open_path(mut app: App, path: str, spot: Option<(u64, u64)>) -> bool 
     true
 }
 
-/// Goes to `spot` in the newly opened tab `index`, or else to where the cursor was last time, and
-/// looks for unsaved text.
+/// Goes to `spot` in the newly opened tab `index`, or else to where the cursor was last time, brings the
+/// bookmarks back and looks for unsaved text.
 pub fn App.settle(mut app: App, index: u64, spot: Option<(u64, u64)>) needs { std.sys.Fs } {
     let wanted = spot
-    if wanted.is_none() && app.memory is .Some(r) { wanted = r.last_spot(app.buffers[index].path) }
+    if app.memory is .Some(r) && !app.buffers[index].path.is_empty() {
+        let path = app.buffers[index].path.clone()
+        if r.last_spot(path) is .Some(last) {
+            if wanted.is_none() { wanted = .Some((last.line, last.character)) }
+            let count = app.buffers[index].line_count()
+            app.buffers[index].bookmarks = [line - 1 for line in last.bookmarks if line >= 1 && line <= count]
+        }
+        app.note_recent(path)
+    }
     if wanted is .Some((line, character)) {
         let current = app.current
         app.current = index
@@ -153,6 +162,12 @@ pub fn App.settle(mut app: App, index: u64, spot: Option<(u64, u64)>) needs { st
         app.current = current
     }
     app.find_copies(index)
+}
+
+/// Puts `path` on the list of recent files, or takes that list away when the settings want none.
+pub fn App.note_recent(app: App, path: str) needs { std.sys.Fs } {
+    let .Some(r) = app.memory else { return }
+    if app.config.is_on(.Recent) { r.note_recent(std.path.normalize(path)) } else { r.forget_recent() }
 }
 
 /// Moves the cursor to a line and character and brings them into view.
@@ -169,7 +184,8 @@ pub fn App.remember_spots(app: App, from: u64, to: u64) needs { std.sys.Fs } {
     for i in from..to {
         if app.buffers[i].path.is_empty() { continue }
         let (line, character) = app.buffers[i].position()
-        spots.push(Spot { path: app.buffers[i].path.clone(), line, character })
+        let bookmarks = [mark + 1 for mark in app.buffers[i].bookmarks]
+        spots.push(Spot { path: app.buffers[i].path.clone(), line, character, bookmarks })
     }
     r.remember(spots)
 }

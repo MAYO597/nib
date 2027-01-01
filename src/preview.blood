@@ -1,0 +1,423 @@
+/// A Markdown file as it reads, beside its text.
+namespace nib
+
+/// How a piece of the preview looks.
+@derive(Copy, Eq, Show)
+priv struct Face { bold: bool = false, slanted: bool = false, struck: bool = false, link: bool = false, dim: bool = false, code: bool = false }
+
+priv struct Piece { text: str, face: Face }
+
+/// A row of the preview, and the line of the text it comes from.
+priv struct Shown { source: u64, pieces: Vec<Piece> }
+
+/// What the rows were made from.
+@derive(Copy, Eq)
+priv struct Made { tab: u64, revision: u64, width: u64 }
+
+pub struct Preview {
+    pub open: bool = false
+    priv rows: Vec<Shown> = []
+    priv made: Option<Made> = .None
+    /// The first row in sight, and the first line and the line of the cursor it goes with.
+    priv top: u64 = 0
+    priv follows: Option<(u64, u64)> = .None
+}
+
+/// Whether the preview is beside the text. It stays away from files that are no Markdown.
+pub fn App.previews(app: App) -> bool { app.preview.open && app.file().is_markdown() }
+
+pub fn App.toggle_preview(mut app: App) {
+    if app.previews() {
+        app.preview.open = false
+    } else if !app.file().is_markdown() {
+        app.message = "Only Markdown files have a preview"
+    } else {
+        // It takes the place of the other side.
+        app.other = .None
+        app.right = false
+        app.preview = Preview { open: true }
+        if app.divider().is_none() {
+            app.preview.open = false
+            app.message = "The window is too narrow"
+        }
+    }
+    app.follow_cursor()
+}
+
+pub fn App.scroll_preview(mut app: App, down: bool, lines: u64) { app.preview.top = if down { app.preview.top + lines } else { less(app.preview.top, lines) } }
+
+/// Draws the preview to the right of column `middle`.
+pub fn App.draw_preview(mut app: App, mut g: terminal.Grid, c: Palette, middle: u64) {
+    let p = app.places()
+    let x = middle + 2
+    let width = less(less(p.right, 4), x)
+    let now = Made { tab: app.current, revision: app.file().revision(), width }
+    if app.preview.made != .Some(now) {
+        app.preview.rows = render(app.file().text().to_owned(), width)
+        app.preview.made = .Some(now)
+    }
+    app.follow_text(p.height)
+    for i in 0..p.height {
+        let index = app.preview.top + i
+        if index >= app.preview.rows.len() { break }
+        let y = TEXT_Y + i
+        let at = x
+        for piece in app.preview.rows[index].pieces {
+            put(mut g, at, y, less(x + width, at), piece.text, piece.face.style(c))
+            at += piece.text.str_width()
+        }
+        app.zones.push(Zone { x: middle + 1, y, width: width + 1, action: .Source { line: app.preview.rows[index].source } })
+    }
+}
+
+/// Keeps the preview at the same place as the text, until the user scrolls it. The line of the cursor
+/// stays in sight, and at the end of one is the end of the other.
+priv fn App.follow_text(mut app: App, height: u64) {
+    let last = less(app.preview.rows.len(), height)
+    let (line, caret) = (app.file().top.line, app.file().line_of(app.file().caret))
+    if app.preview.follows != .Some((line, caret)) {
+        app.preview.follows = .Some((line, caret))
+        let top = app.preview.row_of(line)
+        let at_end = app.file().top == app.file().last_top(app.frame()) && line > 0
+        let row = app.preview.row_of(caret)
+        if caret >= line && row >= top + height { top = row + 1 - height }
+        app.preview.top = if at_end { last } else { top }
+    }
+    app.preview.top = std.num.min<u64>(app.preview.top, last)
+}
+
+/// The first row that comes from `line`, or else from what is before it.
+priv fn Preview.row_of(p: Preview, line: u64) -> u64 {
+    let found: u64 = 0
+    for i in 0..p.rows.len() {
+        if p.rows[i].source > line { break }
+        if p.rows[i].source != p.rows[found].source { found = i }
+    }
+    found
+}
+
+priv fn Face.style(f: Face, c: Palette) -> terminal.Style {
+    let attr = terminal.ATTR_NONE
+    if f.bold { attr = terminal.attr_with(attr, terminal.ATTR_BOLD) }
+    if f.slanted { attr = terminal.attr_with(attr, terminal.ATTR_ITALIC) }
+    if f.struck { attr = terminal.attr_with(attr, terminal.ATTR_STRIKE) }
+    if f.link { attr = terminal.attr_with(attr, terminal.ATTR_UNDERLINE) }
+    terminal.style_full(if f.dim { c.dim } else { c.ink }, if f.code { c.hover } else { c.back }, attr)
+}
+
+// Making the rows
+
+/// What goes in front of the rows of a quote or a list item: `first` on its first row, and `rest` below.
+priv struct Inset { first: str, rest: str, begun: bool = false }
+
+/// The rows made so far.
+priv struct Page {
+    width: u64
+    /// Where the lines of the text start.
+    starts: Vec<u64>
+    rows: Vec<Shown> = []
+    insets: Vec<Inset> = []
+    /// The next block comes after an empty row.
+    gap: bool = false
+    /// The line of the block at hand.
+    source: u64 = 0
+}
+
+/// The rows of the Markdown text `text`, at most `width` columns wide.
+priv fn render(text: str, width: u64) -> Vec<Shown> {
+    let page = Page { width, starts: line_starts(text) }
+    md.parse_events(text, .Gfm) { batch, inlines =>
+        for i in 0..batch.events.len() {
+            page.source = page.line_at(batch.sources[i].start)
+            page.add(batch, mut inlines, i)
+        }
+    }
+    page.rows
+}
+
+priv fn Page.line_at(p: Page, at: u64) -> u64 {
+    let low: u64 = 0
+    let high = p.starts.len()
+    while high - low > 1 {
+        let middle = low + (high - low) / 2
+        if p.starts[middle] <= at { low = middle } else { high = middle }
+    }
+    low
+}
+
+/// Adds block `index` of a batch.
+priv fn Page.add(mut p: Page, batch: md.Batch, mut inlines: md.Inlines, index: u64) {
+    match batch.events[index] {
+        .Quote { count } => {
+            p.space()
+            for _ in 0..count { p.insets.push(Inset { first: "│ ", rest: "│ " }) }
+        },
+        .EndQuote { count } => p.leave(count),
+        .Item { kind, task, .. } => {
+            p.space()
+            let mark = match task {
+                .Checked => "☑ ",
+                .Unchecked => "☐ ",
+                .None => match kind {
+                    .Bullet => "• ",
+                    .Ordered { start } => "$start. ",
+                },
+            }
+            let rest = ""
+            for _ in 0..mark.str_width() { rest.push(" ") }
+            p.insets.push(Inset { first: mark, rest })
+        },
+        .EndItem => {
+            let gap = p.gap
+            p.leave(1)
+            p.gap = gap
+        },
+        .EndList { count, .. } => p.leave(count),
+        .Heading { level, text } => {
+            p.space()
+            let pieces = pieces_of(mut inlines, text.slice(batch.text), false)
+            for piece in mut pieces { piece.face.bold = true }
+            p.flow(pieces)
+            if level == 1 { p.rule() }
+            p.gap = true
+        },
+        .Para { text, .. } => {
+            p.space()
+            p.flow(pieces_of(mut inlines, text.slice(batch.text), false))
+            p.gap = !md.is_tight_para(batch.events, index)
+        },
+        .Rule => {
+            p.space()
+            p.rule()
+            p.gap = true
+        },
+        .Code { text, .. } | .Raw { text } => {
+            p.space()
+            let first = p.line_at(batch.source_span(text).start)
+            let face = if batch.events[index] is .Code { .. } { Face { code: true } } else { Face { dim: true } }
+            let lines = std.text.from_utf8_lossy(text.slice(batch.text)).lines()
+            for i in 0..lines.len() {
+                p.source = first + i
+                // The background of code goes on past its text on both sides.
+                let text = lines[i].replace("\t", "    ")
+                p.row([Piece { text: fitted(if face.code { " $text" } else { text }, p.room(), .Left, face.code), face }])
+            }
+            p.gap = true
+        },
+        .Table { text, layout } => {
+            p.space()
+            p.table(batch, mut inlines, text, layout)
+            p.gap = true
+        },
+    }
+}
+
+/// Leaves the innermost `count` quotes or items.
+priv fn Page.leave(mut p: Page, count: u64) {
+    for _ in 0..count { let _ = try p.insets.pop() }
+    p.gap = true
+}
+
+/// How wide the text can be inside the quotes and items at hand.
+priv fn Page.room(p: Page) -> u64 {
+    let used: u64 = 0
+    for inset in p.insets { used += inset.rest.str_width() }
+    std.num.max<u64>(less(p.width, used), 8)
+}
+
+/// Adds the empty row between two blocks when there has to be one.
+priv fn Page.space(mut p: Page) {
+    if p.gap && !p.rows.is_empty() {
+        let pieces = [Piece { text: inset.rest.clone(), face: Face { dim: true } } for inset in p.insets]
+        p.rows.push(Shown { source: p.source, pieces })
+    }
+    p.gap = false
+}
+
+priv fn Page.row(mut p: Page, pieces: Vec<Piece>) {
+    let all: Vec<Piece> = []
+    for inset in mut p.insets {
+        all.push(Piece { text: if inset.begun { inset.rest.clone() } else { inset.first.clone() }, face: Face { dim: true } })
+        inset.begun = true
+    }
+    for piece in pieces { all.push(piece.clone()) }
+    p.rows.push(Shown { source: p.source, pieces: all })
+}
+
+priv fn Page.rule(mut p: Page) {
+    let line = ""
+    for _ in 0..p.room() { line.push("─") }
+    p.row([Piece { text: line, face: Face { dim: true } }])
+}
+
+/// Adds `text` to the last of `pieces`, or as a new one when it looks different.
+priv fn add_piece(mut pieces: Vec<Piece>, text: str, face: Face) {
+    let last = pieces.len()
+    if last > 0 && pieces[last - 1].face == face { pieces[last - 1].text.push(text) } else { pieces.push(Piece { text: text.clone(), face }) }
+}
+
+priv fn width_of(pieces: Vec<Piece>) -> u64 {
+    let width: u64 = 0
+    for piece in pieces { width += piece.text.str_width() }
+    width
+}
+
+/// Adds `pieces` as rows that break between words.
+priv fn Page.flow(mut p: Page, pieces: Vec<Piece>) {
+    let room = p.room()
+    let row: Vec<Piece> = []
+    let word: Vec<Piece> = []
+    // The blank before the word.
+    let blank: Option<Face> = .None
+    for piece in pieces {
+        let at: u64 = 0
+        while at < piece.text.len() {
+            let next = std.text.next_grapheme(piece.text, at)
+            let mark = piece.text[at..next].clone()
+            at = next
+            if mark is " " | "\n" {
+                p.take_word(mut row, mut word, blank, room)
+                blank = .Some(piece.face)
+                if mark == "\n" {
+                    p.row(row)
+                    row.clear()
+                }
+                continue
+            }
+            // A word that is wider than the whole row is cut.
+            if width_of(word) + mark.str_width() > room { p.take_word(mut row, mut word, blank, room) }
+            add_piece(mut word, mark, piece.face)
+        }
+    }
+    p.take_word(mut row, mut word, blank, room)
+    if !row.is_empty() { p.row(row) }
+}
+
+/// Puts `word` at the end of `row`, or on a new one when it does not fit.
+priv fn Page.take_word(mut p: Page, mut row: Vec<Piece>, mut word: Vec<Piece>, blank: Option<Face>, room: u64) {
+    if word.is_empty() { return }
+    let gap: u64 = if row.is_empty() { 0 } else { 1 }
+    if width_of(row) + gap + width_of(word) > room {
+        p.row(row)
+        row.clear()
+    }
+    if !row.is_empty() { add_piece(mut row, " ", blank ?? Face {}) }
+    for piece in word { add_piece(mut row, piece.text, piece.face) }
+    word.clear()
+}
+
+/// The pieces of a paragraph, a heading or the cell of a table.
+priv fn pieces_of(mut inlines: md.Inlines, text: [u8], cell: bool) -> Vec<Piece> {
+    let pieces: Vec<Piece> = []
+    let face = Face {}
+    if cell {
+        inlines.parse_cell(text) { part => add_inline(part, mut face, mut pieces) }
+    } else {
+        inlines.parse(text) { part => add_inline(part, mut face, mut pieces) }
+    }
+    pieces
+}
+
+/// Adds a part of a paragraph. `face` is how the text looks from there on.
+priv fn add_inline(part: md.Inline, mut face: Face, mut pieces: Vec<Piece>) {
+    match part {
+        .Text { text } => add_piece(mut pieces, std.text.from_utf8_lossy(text).replace("\t", " "), face),
+        .Code { text } => add_piece(mut pieces, std.text.from_utf8_lossy(text), Face { code: true, ..face }),
+        .Html { text } => add_piece(mut pieces, std.text.from_utf8_lossy(text), Face { dim: true, ..face }),
+        .Autolink { text, .. } => add_piece(mut pieces, std.text.from_utf8_lossy(text), Face { link: true, ..face }),
+        .Open { tag } => face.turn(tag, true),
+        .Close { tag } => face.turn(tag, false),
+        .Link { .. } => face.link = true,
+        .EndLink => face.link = false,
+        .Image { .. } => add_piece(mut pieces, "[image: ", Face { dim: true }),
+        .EndImage => add_piece(mut pieces, "]", Face { dim: true }),
+        .Break { kind } => add_piece(mut pieces, if kind is .Hard { "\n" } else { " " }, face),
+    }
+}
+
+priv fn Face.turn(mut f: Face, tag: md.Tag, on: bool) {
+    match tag {
+        .Strong => f.bold = on,
+        .Em => f.slanted = on,
+        .Del => f.struck = on,
+    }
+}
+
+// Tables
+
+/// `text` in `width` columns: cut when it is longer, and with blanks around it when it is shorter and `pad`.
+priv fn fitted(text: str, width: u64, align: md.Align, pad: bool) -> str {
+    let size = text.str_width()
+    if size > width {
+        let end: u64 = 0
+        while end < text.len() {
+            let next = std.text.next_grapheme(text, end)
+            if text[0..next].str_width() + 1 > width { break }
+            end = next
+        }
+        return "${text[0..end]}…"
+    }
+    if !pad { return text.clone() }
+    let before = match align {
+        .Right => width - size,
+        .Center => (width - size) / 2,
+        .None | .Left => 0,
+    }
+    let out = ""
+    for _ in 0..before { out.push(" ") }
+    out.push(text)
+    for _ in 0..width - size - before { out.push(" ") }
+    out
+}
+
+priv fn Page.table(mut p: Page, batch: md.Batch, mut inlines: md.Inlines, span: md.Span, layout: md.TableLayout) {
+    let data = span.slice(batch.text)
+    let columns = batch.columns[layout.start..layout.end]
+    let rows: Vec<Vec<str>> = [[plain(pieces_of(mut inlines, column.cell.slice(data), true)) for column in columns]]
+    for line in std.text.from_utf8_lossy(data[std.num.min<u64>(layout.body, data.len())..data.len()]).lines() {
+        let bytes = std.bytes.of_str(line)
+        let cells: Vec<md.Span> = []
+        md.split_table_row(bytes, mut cells)
+        let row: Vec<str> = []
+        for i in 0..columns.len() { row.push(if i < cells.len() { plain(pieces_of(mut inlines, cells[i].slice(bytes), true)) } else { "" }) }
+        rows.push(row)
+    }
+    let widths: Vec<u64> = Vec.filled<u64>(columns.len(), 1)
+    let total = 3 * less(columns.len(), 1)
+    for i in 0..columns.len() {
+        for row in rows { widths[i] = std.num.max<u64>(widths[i], row[i].str_width()) }
+        total += widths[i]
+    }
+    // The widest columns make room until it fits.
+    while total > p.room() {
+        let widest: u64 = 0
+        for i in 1..widths.len() { if widths[i] > widths[widest] { widest = i } }
+        if widths[widest] <= 3 { break }
+        widths[widest] -= 1
+        total -= 1
+    }
+    let first = p.source
+    for i in 0..rows.len() {
+        // The line below the header only has dashes.
+        p.source = if i == 0 { first } else { first + i + 1 }
+        let pieces: Vec<Piece> = []
+        for j in 0..columns.len() {
+            if j > 0 { add_piece(mut pieces, " │ ", Face { dim: true }) }
+            add_piece(mut pieces, fitted(rows[i][j], widths[j], columns[j].align, true), Face { bold: i == 0 })
+        }
+        p.row(pieces)
+        if i > 0 { continue }
+        let line = ""
+        for j in 0..columns.len() {
+            if j > 0 { line.push("─┼─") }
+            for _ in 0..widths[j] { line.push("─") }
+        }
+        p.row([Piece { text: line, face: Face { dim: true } }])
+    }
+}
+
+priv fn plain(pieces: Vec<Piece>) -> str {
+    let text = ""
+    for piece in pieces { text.push(piece.text) }
+    text
+}

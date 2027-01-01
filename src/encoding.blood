@@ -1,0 +1,102 @@
+/// How text is written down in bytes. In nib all text is UTF-8; other files are translated when they are
+/// read and saved.
+namespace nib
+
+@derive(Copy, Eq, Show)
+pub enum Encoding { Utf8, Utf8Mark, Utf16Le, Utf16Be, Windows1252 }
+
+pub const ENCODINGS: [Encoding; 5] = [.Utf8, .Utf8Mark, .Utf16Le, .Utf16Be, .Windows1252]
+
+pub fn Encoding.label(e: Encoding) -> str {
+    match e {
+        .Utf8 => "UTF-8",
+        .Utf8Mark => "UTF-8 with BOM",
+        .Utf16Le => "UTF-16 LE",
+        .Utf16Be => "UTF-16 BE",
+        .Windows1252 => "Windows-1252",
+    }
+}
+
+/// The bytes in front of the text that say how it is encoded.
+priv fn Encoding.mark(e: Encoding) -> Vec<u8> {
+    match e {
+        .Utf8 | .Windows1252 => [],
+        .Utf8Mark => [0xEF, 0xBB, 0xBF],
+        .Utf16Le => [0xFF, 0xFE],
+        .Utf16Be => [0xFE, 0xFF],
+    }
+}
+
+/// The text in `bytes` and its encoding, or `None` when they are no text. What is not Unicode is taken
+/// for Windows-1252, which most older files in western languages are in.
+pub fn decode(bytes: [u8]) -> Option<(str, Encoding)> {
+    for encoding in [Encoding.Utf8Mark, Encoding.Utf16Le, Encoding.Utf16Be] {
+        let mark = encoding.mark()
+        if bytes.len() < mark.len() || bytes[0..mark.len()] != mark.view_of() { continue }
+        let rest = bytes[mark.len()..bytes.len()]
+        let text = if encoding is .Utf8Mark { (try std.text.from_utf8_slice(rest)).ok() } else { read_utf16(rest, encoding is .Utf16Be) }
+        let .Some(text) = text else { return .None }
+        return .Some((text, encoding))
+    }
+    if (try std.text.from_utf8_slice(bytes)).ok() is .Some(text) { return .Some((text, .Utf8)) }
+    for byte in bytes { if !may_be_1252(byte) { return .None } }
+    let text = ""
+    std.text.push_windows_1252(mut text, bytes)
+    .Some((text, .Windows1252))
+}
+
+priv fn read_utf16(bytes: [u8], big: bool) -> Option<str> {
+    if bytes.len() % 2 != 0 { return .None }
+    let units: Vec<u16> = []
+    for i in 0..bytes.len() / 2 {
+        let (one, two) = (bytes[2 * i].to_u16(), bytes[2 * i + 1].to_u16())
+        units.push(if big { one * 256 + two } else { two * 256 + one })
+    }
+    (try std.sys.utf16_to_utf8(units)).ok()
+}
+
+/// Whether a text in Windows-1252 may have this byte. Other control characters mean that it is no text,
+/// and five bytes have no character at all.
+priv fn may_be_1252(byte: u8) -> bool {
+    if byte < 32 { return byte is '\t' | '\n' | '\r' | 12 | 27 }
+    !(byte is 0x7F | 0x81 | 0x8D | 0x8F | 0x90 | 0x9D)
+}
+
+/// The bytes of `text` in this encoding, or else the first character that it does not have.
+pub fn Encoding.encode(e: Encoding, text: str) -> Result<Vec<u8>, str> {
+    let out = e.mark()
+    match e {
+        .Utf8 | .Utf8Mark => out.push_str(text),
+        .Utf16Le | .Utf16Be => {
+            for c in text.chars() {
+                if c < 0x10000 {
+                    e.push_unit(mut out, c)
+                } else {
+                    e.push_unit(mut out, 0xD800 + (c - 0x10000) / 1024)
+                    e.push_unit(mut out, 0xDC00 + (c - 0x10000) % 1024)
+                }
+            }
+        },
+        .Windows1252 => {
+            for c in text.chars() {
+                let .Some(byte) = byte_of_1252(c) else {
+                    let missing = ""
+                    missing.push_char(c)
+                    return .Err(missing)
+                }
+                out.push(byte)
+            }
+        },
+    }
+    .Ok(out)
+}
+
+priv fn Encoding.push_unit(e: Encoding, mut out: Vec<u8>, unit: u32) {
+    if e is .Utf16Be { out.push_u16_be(unit.to_u16()) } else { out.push_u16_le(unit.to_u16()) }
+}
+
+priv fn byte_of_1252(c: u32) -> Option<u8> {
+    if c < 0x80 || (c >= 0xA0 && c < 0x100) { return .Some(c.to_u8()) }
+    for byte in 0x80u8..0xA0 { if may_be_1252(byte) && std.text.windows_1252_char(byte) == c { return .Some(byte) } }
+    .None
+}

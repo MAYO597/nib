@@ -48,7 +48,7 @@ Small decisions that are easy to trip over when you change the code.
 - On another disk than the trash, nib asks whether to delete for good. It does that only with files and
   empty folders. A deleted file that has unsaved changes stays open.
 - Completion offers words from the open files: first the nearest in this file, then those in others.
-- Code has no colours unless you turn them on, so that text stays the brightest thing on the screen.
+- Code has no colors unless you turn them on, so that text stays the brightest thing on the screen.
 - Saving by itself never asks anything, so it leaves out every file that would need a question: one without a
   name, one that is gone, and one that another program changed. It does not clean up either, since blanks at
   the end of a line may be halfway a sentence.
@@ -66,7 +66,24 @@ Small decisions that are easy to trip over when you change the code.
 - On the settings page only commands that leave the text alone work, since the text is out of sight.
 - A new shortcut may not take the keys of another command, or keys that nib needs itself: Delete,
   Alt with a number, and Alt+A, C, W and R in find.
-- The theme `system` follows the background colour the terminal reports, and is ink without a report.
+- The theme `system` follows the background color the terminal reports, and is ink without a report.
 - New files get normal permissions. An existing file is written in place when it has several hard
   links or its folder is read-only.
-- nib only opens regular files with UTF-8 text.
+- nib only opens regular files with text. What is not Unicode counts as Windows-1252, unless it has control
+  characters or bytes that Windows-1252 does not have; then it is no text. Inside nib all text is UTF-8.
+- Saving never drops or replaces a character. When one does not fit the encoding nib asks, and saving by itself
+  leaves the file alone.
+- sudo gets a file with the bytes to write, next to the copies of unsaved text. It is gone once sudo is done.
+- Folds are never written down and do not change the text. An edit inside a fold that changes the number of lines
+  opens it, and so does anything that brings the cursor there.
+- A bookmark moves along with its line and goes away with it. Cutting a line and pasting it loses the bookmark.
+- A block of columns counts the columns on the screen, so tabs and wide characters line up. Lines that end before
+  it stay out of it.
+- Tab only expands a snippet when its name stands on its own right before the cursor. Leaving the places of a
+  snippet, or Esc, ends it, and Tab is a normal Tab again.
+- Recorded keys last until nib quits. Playing stops when nib asks something.
+- Spelling is checked 0.4 seconds after the last change, only for the lines in sight, and never for the word at the
+  cursor. hunspell gets each word once.
+- The list of recent files holds paths as they are, unlike `positions`, since nib has to show them. It can be turned
+  off.
+- The preview takes the place of the other side of a split, as three columns of text are too narrow.

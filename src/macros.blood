@@ -1,0 +1,65 @@
+/// Recording keys and playing them again.
+namespace nib
+
+/// Something that was typed.
+priv enum Stroke { Key { code: u32, mods: u8 }, Paste { text: str } }
+
+pub struct Recorder {
+    pub recording: bool = false
+    priv playing: bool = false
+    priv strokes: Vec<Stroke> = []
+    /// How much there was when the user last started on something, such as the keys that stop recording.
+    priv settled: u64 = 0
+}
+
+/// Notes that the user starts on something new, unless they are still busy with a prompt.
+pub fn App.note_start(mut app: App) { if app.wants.is_none() { app.recorder.settled = app.recorder.strokes.len() } }
+
+pub fn App.note_key(mut app: App, code: u32, mods: u8) { app.note_stroke(.Key { code, mods }) }
+pub fn App.note_paste(mut app: App, text: str) { app.note_stroke(.Paste { text: text.clone() }) }
+
+priv fn App.note_stroke(mut app: App, move stroke: Stroke) {
+    if !app.recorder.recording || app.recorder.playing { return }
+    app.note_start()
+    app.recorder.strokes.push(stroke)
+}
+
+/// Starts to record, or stops. What the user did to stop is not part of it.
+pub fn App.toggle_recording(mut app: App) {
+    if !app.recorder.recording {
+        app.recorder = Recorder { recording: true }
+        app.message = "Recording: ${app.stop_hint()} stops"
+        return
+    }
+    app.recorder.recording = false
+    app.recorder.strokes.truncate(app.recorder.settled)
+    let count = app.recorder.strokes.len()
+    app.message = if count == 0 { "Nothing recorded" } else if count == 1 { "1 key recorded" } else { "$count keys recorded" }
+}
+
+priv fn App.stop_hint(app: App) -> str {
+    let key = app.config.hint(.Record)
+    if key.is_empty() { "the same command" } else { key }
+}
+
+/// Does everything that was recorded again. It stops when nib has a question.
+pub fn App.play_keys(mut app: App) needs { std.sys.Fs, Clipboard } {
+    if app.recorder.playing { return }
+    if app.recorder.recording {
+        app.message = "Stop recording first: ${app.stop_hint()}"
+        return
+    }
+    if app.recorder.strokes.is_empty() {
+        app.message = "Nothing recorded yet"
+        return
+    }
+    app.recorder.playing = true
+    for stroke in app.recorder.strokes.clone() {
+        if app.done || app.asking.is_some() || app.sudo.is_some() { break }
+        match stroke {
+            .Key { code, mods } => app.key(code, mods),
+            .Paste { text } => app.paste(text),
+        }
+    }
+    app.recorder.playing = false
+}

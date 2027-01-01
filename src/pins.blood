@@ -1,0 +1,71 @@
+/// What belongs to a line or a place and moves along when the text changes: folds, bookmarks and the
+/// places of a snippet.
+namespace nib
+
+/// An edit as the lines see it: lines `first..=last` became lines `first..=now`.
+@derive(Copy)
+pub struct LineEdit {
+    pub first: u64, pub last: u64, pub now: u64
+    /// It started in front of all text on line `first`, so what was on line `last` goes on after it.
+    pub in_front: bool
+}
+
+/// Where `line` is after the edit, or `None` when it is gone.
+priv fn LineEdit.moved(e: LineEdit, line: u64) -> Option<u64> {
+    if line < e.first || e.last == e.now { return .Some(line) }
+    if line > e.last || (line == e.last && e.in_front) { return .Some(line + e.now - e.last) }
+    // A line that was cut away as a whole takes its bookmark along.
+    let kept = if e.in_front { line < e.now } else { line <= e.now }
+    if line == e.first && !e.in_front || kept { .Some(line) } else { .None }
+}
+
+/// A fold stays when the edit is before or after it, or leaves the number of lines as it is.
+priv fn LineEdit.moved_fold(e: LineEdit, fold: Fold) -> Option<Fold> {
+    if e.last == e.now || e.first > fold.last { return .Some(fold) }
+    if e.last < fold.head || (e.last == fold.head && e.in_front) {
+        return .Some(Fold { head: fold.head + e.now - e.last, last: fold.last + e.now - e.last })
+    }
+    .None
+}
+
+pub fn Buffer.move_pins(mut b: Buffer, edit: LineEdit) {
+    if !b.folds.is_empty() {
+        let folds: Vec<Fold> = []
+        for fold in b.folds { if edit.moved_fold(fold) is .Some(moved) { folds.push(moved) } }
+        b.folds = folds
+    }
+    if !b.bookmarks.is_empty() {
+        let lines: Vec<u64> = []
+        for line in b.bookmarks { if edit.moved(line) is .Some(moved) && !lines.contains(moved) { lines.push(moved) } }
+        b.bookmarks = lines
+    }
+}
+
+// Bookmarks
+
+/// Sets a bookmark at the line of the cursor, or takes it away. `true` when there is one now.
+pub fn Buffer.toggle_bookmark(mut b: Buffer) -> bool {
+    let line = b.line_of(b.caret)
+    if b.bookmarks.contains(line) {
+        b.bookmarks = b.bookmarks.filter { other => other != line }
+        return false
+    }
+    b.bookmarks.push(line)
+    b.bookmarks.sort()
+    true
+}
+
+/// Goes to the next bookmark: further down in this file, then in the tabs after it, and then from the start.
+pub fn App.next_bookmark(mut app: App) {
+    let here = app.file().line_of(app.file().caret)
+    let count = app.buffers.len()
+    for step in 0..=count {
+        let tab = (app.current + step) % count
+        for line in app.buffers[tab].bookmarks {
+            if step == 0 && line <= here { continue }
+            if tab != app.current { app.show_tab(tab) }
+            return app.go_to(line + 1, 1)
+        }
+    }
+    app.message = "No bookmarks yet: ${app.config.hint(.Bookmark)} sets one"
+}
