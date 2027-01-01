@@ -10,11 +10,6 @@ priv const COPY_WAIT_MEGABYTE: u64 = 1_000_000_000
 
 // Saving
 
-pub fn App.run_save(mut app: App) needs { std.sys.Fs } {
-    app.close_prompt()
-    let _ = app.save(.Stay)
-}
-
 /// Saves the current file, unless another program changed it: then nib asks first, and goes on
 /// with `then` after the answer. `true` when the file is saved.
 pub fn App.save(mut app: App, then: Then) -> bool needs { std.sys.Fs } {
@@ -90,7 +85,6 @@ priv fn App.wrote(mut app: App) needs { std.sys.Fs } {
         app.note_recent(path)
     }
     app.buffers[b].mark_saved()
-    app.buffers[b].base_known = false
     app.message = "Saved"
     app.grow_tree()
 }
@@ -181,7 +175,6 @@ pub fn App.auto_save(mut app: App, index: u64) -> bool needs { std.sys.Fs } {
         },
     }
     app.buffers[index].mark_saved()
-    app.buffers[index].base_known = false
     true
 }
 

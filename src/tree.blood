@@ -86,7 +86,6 @@ pub fn App.rename_to(mut app: App, name: str) needs { std.sys.Fs } {
         app.forget_copy(i)
         let (short, folder) = app.name_and_folder(path)
         app.buffers[i].rename(path, short, folder)
-        app.buffers[i].base_known = false
     }
     for i in 0..app.listed.len() {
         let .Some(path) = moved_path(app.listed[i].path, old, new) else { continue }

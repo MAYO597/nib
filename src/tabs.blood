@@ -216,7 +216,7 @@ pub fn App.close_tab(mut app: App, index: u64) needs { std.sys.Fs } {
         app.message = "Last file stays open"
     } else if app.buffers[index].changed && !app.auto_save(index) {
         app.show_tab(index)
-        app.asking = .Some(.Close)
+        app.asking = .Some(.Unsaved { then: .Close })
     } else {
         app.drop_tab(index)
     }

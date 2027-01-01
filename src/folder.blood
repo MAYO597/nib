@@ -110,12 +110,9 @@ priv fn App.add_found(mut app: App, finder: Finder, path: str, text: str) {
     }
 }
 
-/// Opens the file of result `index` and selects the match.
-pub fn App.go_to_found(mut app: App, index: u64, found: Place) needs { std.sys.Fs } {
-    app.prompt.picked = .Some(index)
+/// Opens the file of a result and selects the match.
+pub fn App.go_to_found(mut app: App, found: Place) needs { std.sys.Fs } {
     let (line, hit) = (found.line, found.hit)
-    // The prompt closes first, so that the match is brought into view in the room there is then.
-    app.close_prompt()
     if !app.open_path(found.path, .Some((line, 1))) { return }
     let b = app.current
     let text = app.buffers[b].text().to_owned()

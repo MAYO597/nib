@@ -436,6 +436,7 @@ pub fn Buffer.mark_saved(mut b: Buffer) {
     b.saved_encoding = b.encoding
     b.changed = false
     b.stale = false
+    b.base_known = false
     b.run = .None
 }
 
@@ -444,6 +445,7 @@ pub fn Buffer.rename(mut b: Buffer, path: str, name: str, folder: str) {
     b.path = path.clone()
     b.name = name.clone()
     b.folder = folder.clone()
+    b.base_known = false
     let first = b.line_text(0)
     b.painters.clear()
     b.painters.push(Painter.for_file(name, first))
