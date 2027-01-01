@@ -1,0 +1,62 @@
+/// A line of text to type in, as in find and in prompts.
+namespace nib
+
+/// A line of text to type in.
+@derive(std.Default)
+pub struct Field {
+    pub text: str = ""
+    /// The typing position.
+    pub at: u64 = 0
+    /// All of it is selected: typing replaces it.
+    pub fresh: bool = false
+}
+
+/// Handles a key that types, erases or moves. `true` when the text changed.
+pub fn Field.key(mut f: Field, key: Key, typed: bool) -> bool {
+    let at = f.at
+    let size = f.text.len()
+    match key {
+        .Left => if at > 0 { f.at = std.text.prev_grapheme(f.text, at) },
+        .Right => if at < size { f.at = std.text.next_grapheme(f.text, at) },
+        .Home => f.at = 0,
+        .End => f.at = size,
+        .Backspace | .Delete if f.fresh => {
+            f.clear()
+            return true
+        },
+        .Backspace => if at > 0 {
+            f.erase(std.text.prev_grapheme(f.text, at), at)
+            return true
+        },
+        .Delete => if at < size {
+            f.erase(at, std.text.next_grapheme(f.text, at))
+            return true
+        },
+        .Text { text } => if typed {
+            f.insert(text)
+            return true
+        },
+        _ => return false,
+    }
+    f.fresh = false
+    false
+}
+
+pub fn Field.clear(mut f: Field) { f = Field {} }
+
+priv fn Field.erase(mut f: Field, from: u64, to: u64) {
+    let text = "${f.text[0..from]}${f.text[to..f.text.len()]}"
+    f = Field { text, at: from }
+}
+
+pub fn Field.insert(mut f: Field, text: str) {
+    if f.fresh { f.clear() }
+    let whole = "${f.text[0..f.at]}$text${f.text[f.at..f.text.len()]}"
+    f = Field { text: whole, at: f.at + text.len() }
+}
+
+pub fn first_line(text: str) -> str {
+    let end: u64 = 0
+    while end < text.len() && text.byte(end) != '\n' && text.byte(end) != '\r' { end += 1 }
+    text[0..end].clone()
+}

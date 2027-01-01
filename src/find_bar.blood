@@ -1,0 +1,193 @@
+/// The rows below the text to find and replace in the current file.
+namespace nib
+
+/// A tab and the revision of its text.
+@derive(Copy, Eq)
+priv struct Seen { tab: u64, revision: u64 }
+
+pub struct Search {
+    pub query: Field = Field {}
+    pub how: How = How {}
+    /// What is wrong with the query, or `""`.
+    pub problem: str = ""
+    pub hits: Vec<Hit> = []
+    pub hit: u64 = 0
+    /// The user walked through the matches, so closing the search goes to the current one.
+    priv walked: bool = false
+    /// The text `hits` belong to, or `None` when they have to be found again.
+    priv seen: Option<Seen> = .None
+}
+
+pub fn App.key_search(mut app: App, code: u32, mods: u8, typed: bool) {
+    let back = (mods & terminal.MOD_SHIFT) != 0
+    let key = key_of(code)
+    match key {
+        .Enter => return if app.in_swap { app.swap_one() } else { app.step_search(!back) },
+        .Down => return app.step_search(true),
+        .Up => return app.step_search(false),
+        .Tab => {
+            if app.swapping { app.in_swap = !app.in_swap }
+            return
+        },
+        _ => {},
+    }
+    if app.in_swap {
+        let _ = app.swap.key(key, typed)
+    } else if app.search.query.key(key, typed) {
+        app.search_again()
+    }
+}
+
+pub fn App.type_in_search(mut app: App, text: str) {
+    if app.in_swap {
+        app.swap.insert(text)
+    } else {
+        app.search.query.insert(text)
+        app.search_again()
+    }
+}
+
+/// After the query changed.
+pub fn App.search_again(mut app: App) {
+    app.search = Search { query: std.mem.take(mut app.search.query), how: app.search.how }
+    app.refresh_hits()
+    app.reveal_hit()
+}
+
+/// Looks for the query again when the file or its text changed.
+pub fn App.refresh_hits(mut app: App) {
+    if !app.searching { return }
+    let now = Seen { tab: app.current, revision: app.file().revision() }
+    if app.search.seen is .Some(seen) && seen == now { return }
+    let valid = Finder.new(app.search.query.text, app.search.how).is_some()
+    app.search.problem = if valid { "" } else { "not a regex" }
+    app.search.hits = app.file().find_all(app.search.query.text, app.search.how)
+    app.search.seen = .Some(now)
+    app.search.hit = std.num.min<u64>(app.search.hit, less(app.search.hits.len(), 1))
+}
+
+priv fn App.reveal_hit(mut app: App) {
+    if app.search.hits.is_empty() { return }
+    let hit = app.search.hits[app.search.hit]
+    app.buffers[app.current].reveal(hit.from, hit.to, app.frame())
+}
+
+pub fn App.step_search(mut app: App, forward: bool) {
+    app.refresh_hits()
+    let count = app.search.hits.len()
+    if count == 0 { return }
+    app.search.hit = if forward { (app.search.hit + 1) % count } else { (app.search.hit + count - 1) % count }
+    app.search.walked = true
+    app.search.query.fresh = false
+    app.buffers[app.current].bring_up(app.search.hits[app.search.hit].from, app.frame())
+    app.reveal_hit()
+}
+
+/// Opens the search field, with the selected text in it if there is any.
+pub fn App.open_search(mut app: App) {
+    let _ = app.buffers[app.current].single()
+    let (from, _) = app.file().selection()
+    let wanted = first_line(app.file().selected())
+    app.searching = true
+    app.in_search = true
+    if !wanted.is_empty() {
+        let size = wanted.len()
+        app.search = Search { query: Field { text: wanted, at: size }, how: app.search.how }
+    }
+    app.in_swap = false
+    app.search.walked = false
+    app.search.query.at = app.search.query.text.len()
+    app.search.query.fresh = !app.search.query.text.is_empty()
+    app.search.seen = .None
+    app.refresh_hits()
+    for i in 0..app.search.hits.len() {
+        if app.search.hits[i].from == from { app.search.hit = i }
+    }
+}
+
+pub fn App.close_search(mut app: App) {
+    if app.in_search && app.search.walked && !app.search.hits.is_empty() {
+        let hit = app.search.hits[app.search.hit]
+        let _ = app.buffers[app.current].single()
+        app.buffers[app.current].select(hit.from, hit.to)
+    }
+    app.searching = false
+    app.in_search = false
+    app.swapping = false
+    app.in_swap = false
+    app.follow_cursor()
+}
+
+// Replace
+
+/// Opens the row to replace with, or closes the search when it is already open. Keys go to the
+/// new row when it is clear what to look for.
+pub fn App.toggle_swap(mut app: App) {
+    if app.swapping { return app.close_search() }
+    let selected = app.file().has_selection()
+    let known = selected || (app.searching && !app.search.query.text.is_empty())
+    if !app.searching || (!app.in_search && selected) { app.open_search() }
+    app.swapping = true
+    app.in_search = true
+    app.in_swap = known
+    app.swap.at = app.swap.text.len()
+    app.swap.fresh = !app.swap.text.is_empty()
+    app.reveal_hit()
+}
+
+/// Replaces the current match and goes to the next one.
+pub fn App.swap_one(mut app: App) {
+    app.refresh_hits()
+    if app.search.hits.is_empty() {
+        app.message = "Nothing to replace"
+        return
+    }
+    let hit = app.search.hits[app.search.hit]
+    let text = app.swap_texts([hit])[0].clone()
+    app.buffers[app.current].replace(hit.from, hit.to, text, .None)
+    app.refresh_hits()
+    let next: u64 = 0
+    while next < app.search.hits.len() && app.search.hits[next].from < hit.from + text.len() { next += 1 }
+    app.search.hit = if next < app.search.hits.len() { next } else { 0 }
+    app.search.walked = true
+    app.swap.fresh = false
+    if !app.search.hits.is_empty() {
+        app.buffers[app.current].bring_up(app.search.hits[app.search.hit].from, app.frame())
+        app.reveal_hit()
+    }
+    app.message = "Replaced"
+}
+
+/// Replaces every match, which one undo takes back.
+pub fn App.swap_all(mut app: App) {
+    app.refresh_hits()
+    let hits = app.search.hits.clone()
+    if hits.is_empty() {
+        app.message = "Nothing to replace"
+        return
+    }
+    let texts = app.swap_texts(hits)
+    app.buffers[app.current].replace_all(hits, texts)
+    app.refresh_hits()
+    app.search.walked = false
+    app.swap.fresh = false
+    app.message = "Replaced ${hits.len()}"
+}
+
+/// What takes the place of each of `hits`.
+priv fn App.swap_texts(app: App, hits: Vec<Hit>) -> Vec<str> {
+    let .Some(finder) = Finder.new(app.search.query.text, app.search.how) else { return [] }
+    let text = app.file().text().to_owned()
+    [finder.swap(text, hit, app.swap.text) for hit in hits]
+}
+
+/// The first of `hits`, which are in order, that ends after `at`.
+pub fn first_hit(hits: Vec<Hit>, at: u64) -> u64 {
+    let low: u64 = 0
+    let high = hits.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        if hits[middle].to <= at { low = middle + 1 } else { high = middle }
+    }
+    low
+}

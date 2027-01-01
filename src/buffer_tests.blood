@@ -1,6 +1,6 @@
 namespace nib
 
-priv fn open(text: str) -> Buffer { Buffer.new("/t/a.txt", "a.txt", "/t", text) }
+pub fn open(text: str) -> Buffer { Buffer.new("/t/a.txt", "a.txt", "/t", text) }
 priv fn type_in(mut b: Buffer, text: str) {
     for c in text.chars() {
         let one = ""

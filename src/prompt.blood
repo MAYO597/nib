@@ -46,23 +46,23 @@ priv fn App.near(app: App) -> str needs { std.sys.Fs } {
 
 /// The file or folder a command is about: the right-clicked one, or else the current file.
 pub fn App.subject(app: App) -> str {
-    if app.node.is_empty() { app.buffers[app.current].path.clone() } else { app.node.clone() }
+    if app.node.is_empty() { app.file().path.clone() } else { app.node.clone() }
 }
 
 /// Opens a prompt, or closes it when it is the one that is open.
 pub fn App.toggle_prompt(mut app: App, wants: Wants) needs { std.sys.Fs } {
     if app.wants == .Some(wants) { return app.close_prompt() }
-    let picked = first_line(app.buffers[app.current].selected())
+    let picked = first_line(app.file().selected())
     if app.searching { app.close_search() }
     app.close_prompt()
     if app.asking.is_some() { return }
     let text = match wants {
         .Line => "",
         .Open | .New => app.short_path(app.near(), true),
-        .SaveAs => if app.buffers[app.current].path.is_empty() {
+        .SaveAs => if app.file().path.is_empty() {
             app.short_path(app.root, true)
         } else {
-            app.short_path(app.buffers[app.current].path, false)
+            app.short_path(app.file().path, false)
         },
         .Rename => name_of(app.subject()),
         .Folder => picked,
