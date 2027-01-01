@@ -86,6 +86,7 @@ pub fn App.narrow(mut app: App) {
     app.prompt.picked = if shown.is_empty() { .None } else { .Some(0) }
     app.prompt.shown = shown
     app.prompt.top = 0
+    if app.prompt.shown.is_empty() { app.message = "Nothing with $query" }
 }
 
 /// Does what the taken row is for.
