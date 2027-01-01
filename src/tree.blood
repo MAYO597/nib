@@ -25,7 +25,7 @@ pub fn App.grow_tree(mut app: App) needs { std.sys.Fs } {
 
 priv fn add_nodes(folder: str, depth: u64, unfolded: Vec<str>, mut out: Vec<Node>) needs { std.sys.Fs } {
     for entry in entries_of(folder) {
-        if entry.name.starts_with(".") { continue }
+        if entry.hidden { continue }
         if out.len() >= MOST_NODES { return }
         let path = std.path.join(folder, entry.name)
         // A link may lead back to a folder above it, so the depth has an end.
@@ -52,19 +52,23 @@ pub fn App.take_node(mut app: App, index: u64) needs { std.sys.Fs } {
 
 /// `path` after what was at `old` moved to `new`, or `None` when it was not in there.
 priv fn moved_path(path: str, old: str, new: str) -> Option<str> {
-    let clean = std.path.normalize(path)
+    let clean = clean_path(path)
     if clean == old { return .Some(new.clone()) }
     if clean.starts_with("$old/") { .Some("$new${clean[old.len()..clean.len()]}") } else { .None }
 }
 
 /// Gives the file or folder the prompt is about another name in the same folder.
 pub fn App.rename_to(mut app: App, name: str) needs { std.sys.Fs } {
-    let old = std.path.normalize(app.subject())
+    let old = clean_path(app.subject())
     if name.is_empty() || name.contains("/") || name == "." || name == ".." {
         app.message = "Type a name without /"
         return
     }
-    let new = std.path.join(std.path.parent(old) ?? "/", name)
+    if std.os.windows() && is_bad_windows_name(name) {
+        app.message = "Windows does not allow that name"
+        return
+    }
+    let new = std.path.join(folder_of(old), name)
     if new == old { return app.close_prompt() }
     if is_there(new) {
         app.message = "$name already exists"
@@ -105,13 +109,17 @@ pub fn App.ask_trash(mut app: App) {
         app.message = "This text has no file"
         return
     }
-    app.node = std.path.normalize(path)
+    app.node = clean_path(path)
     app.asking = .Some(.Trash)
 }
 
 pub fn App.answer_trash(mut app: App, asked: Asking, answer: Answer) needs { std.sys.Fs } {
     let path = std.mem.take(mut app.node)
     if !(answer is .Yes) { return }
+    if asked is .Trash && app.system_trash {
+        app.to_trash = .Some(path)
+        return
+    }
     try {
         if asked is .Forever { std.sys.Fs.remove(path)? } else { app.move_to_trash(path)? }
     } catch {
@@ -126,6 +134,11 @@ pub fn App.answer_trash(mut app: App, asked: Asking, answer: Answer) needs { std
             return
         },
     }
+    app.thrown_away(path, if asked is .Forever { "Deleted" } else { "Moved to the trash" })
+}
+
+/// Goes on after what was at `path` is gone.
+pub fn App.thrown_away(mut app: App, path: str, message: str) needs { std.sys.Fs } {
     // What is open stays open when it has changes, or when it is the last file.
     let i = app.buffers.len()
     while i > 0 {
@@ -139,7 +152,7 @@ pub fn App.answer_trash(mut app: App, asked: Asking, answer: Answer) needs { std
     }
     app.listed = kept
     app.grow_tree()
-    app.message = if asked is .Forever { "Deleted" } else { "Moved to the trash" }
+    app.message = message.clone()
 }
 
 /// Moves `path` to the trash the desktop uses, with a note of where it came from.

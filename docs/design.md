@@ -32,7 +32,7 @@ Small decisions that are easy to trip over when you change the code.
 - Ctrl+Backspace and Ctrl+Delete stop at the end of the line; there they only join it with the next.
 - Places in the last 500 files are kept in `positions`, next to the copies of unsaved text. It holds a
   code for each path instead of the path.
-- sudo copies the text with `cp`, straight into an existing file. A new file belongs to root.
+- sudo writes the text through a shell, straight into an existing file. A new file belongs to root.
 - Long lines scroll sideways. When they wrap, they break between words, or at the edge in a word that is
   longer than the window. Alt+Z lasts until you quit.
 - Copy with several selections joins them with line breaks. Pasting as many lines as there are cursors
@@ -40,7 +40,11 @@ Small decisions that are easy to trip over when you change the code.
 - Finding in a folder skips hidden files, `node_modules`, links, files over 5 MB and files that are not
   text. It stops at 500 lines, 20,000 files or 200 MB, and says so. Open files are searched as they are in nib.
 - The tree leaves out hidden files. A name that exists is never overwritten by renaming.
-- On another disk than the trash, nib asks whether to delete for good. It does that only with files and
+- On macOS and Windows the system moves files to its trash or recycle bin. When Windows cannot do that, it
+  asks itself before it deletes for good. There is no sudo on Windows: nib only says it may not write the file.
+- Inside nib paths have `/` between their parts on every system. On Windows you can type `\` as well, and
+  hidden files are also those Windows marks so.
+- On Linux, on another disk than the trash, nib asks whether to delete for good. It does that only with files and
   empty folders. A deleted file that has unsaved changes stays open.
 - Completion offers words from the open files: first the nearest in this file, then those in others.
 - `clean_on_save` leaves blanks at line ends in Markdown, where they mean a line break.

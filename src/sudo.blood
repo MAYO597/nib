@@ -5,13 +5,14 @@ namespace nib
 /// itself: nib never sees it. The terminal must be back in its normal state. Returns what went
 /// wrong, or `""`.
 ///
-/// `cp` writes into an existing file, so its owner, permissions and links stay. A new file gets
-/// root's normal permissions instead of those of nib's private copy.
+/// The shell writes into an existing file, so its owner, permissions and links stay. A new file gets
+/// root's normal permissions instead of those of nib's private copy. Unlike with `cp` the same
+/// command does that on Linux and macOS.
 pub fn save_with_sudo(from: str, to: str) -> str needs { std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } {
     let real = try { std.path.resolve(to)? } catch { std.sys.IoError { kind, .. } => return kind.message() }
     std.sys.Stdio.eprintln("nib: saving ${printable(real)} with sudo")
     let argv: Vec<std.bytes.Bytes> = []
-    for word in ["sudo", "--", "cp", "--no-preserve=mode", "--no-target-directory", "--", from.clone(), real.clone()] {
+    for word in ["sudo", "--", "sh", "-c", "cat < \"$$1\" > \"$$2\"", "sh", from.clone(), real.clone()] {
         let bytes = std.bytes.Bytes.new()
         bytes.push_str(word)
         argv.push(bytes)

@@ -28,6 +28,7 @@ Every pull request runs the same commands.
 | `search.blood`, `marks.blood`, `paint.blood` | finding, git marks, colouring |
 | `files.blood`, `memory.blood`, `sudo.blood` | reading and saving, copies of unsaved text, files only root may write |
 | `config.blood`, `clipboard.blood` | settings and the clipboard |
+| `path.blood`, `trash.blood`, `windows.blood` | what differs between Linux, macOS and Windows |
 
 The tests are next to the code, in `*_tests.blood`. Most of them press keys and click on a screen in memory, so
 you can copy one and change it.

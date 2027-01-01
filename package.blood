@@ -11,5 +11,12 @@ Package {
         Dep { name: "toml", source: .Blood, caps: [] }
         Dep { name: "regex", source: .Blood }
     ]
-    ffi: Ffi {}
+    ffi: Ffi {
+        symbols: [
+            "OpenClipboard", "CloseClipboard", "EmptyClipboard", "GetClipboardData", "SetClipboardData", "GlobalAlloc",
+            "GlobalFree", "GlobalLock", "GlobalUnlock", "lstrlenW", "lstrcpynW", "lstrcpyW", "SHFileOperationW",
+            "CreateFileW", "SetStdHandle",
+        ]
+        windows: Link { libs: ["user32", "shell32"] }
+    }
 }

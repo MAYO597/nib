@@ -1,10 +1,10 @@
 /// nib: a small text editor for the terminal that you can use with the mouse.
 namespace nib
 
-priv const USAGE: str = "usage: nib [FILE[:LINE] | FOLDER | -]...\n\nOpens each file in a tab, at the line if there is one. A file that does not exist yet is made when you save it.\nWithout a file, nib lists the files in this or the given folder to pick from. With - it opens what is piped in.\nSettings are in ~/.config/nib/config.toml.\n"
+priv const USAGE: str = "usage: nib [FILE[:LINE] | FOLDER | -]...\n\nOpens each file in a tab, at the line if there is one. A file that does not exist yet is made when you save it.\nWithout a file, nib lists the files in this or the given folder to pick from. With - it opens what is piped in.\nSettings are in "
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, Clipboard.System, Git.System } {
+    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, WinShell, Clipboard.System, Git.System, Trash.System } {
         try { start()? } catch {
             std.sys.IoError { path, kind } => {
                 std.sys.Stdio.eprintln("nib: ${printable(path)}: ${kind.message()}")
@@ -16,25 +16,27 @@ pub fn main() -> u8 {
 
 priv fn start() -> u8
     needs {
-        std.sys.Fs, std.sys.FsSys, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Signals, std.sys.Clock, Clipboard, Git, std.os.Libc, std.os.ExitCleanup, terminal.HostSys,
+        std.sys.Fs, std.sys.FsSys, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Signals, std.sys.Clock, Clipboard, Git, Trash, WinShell, std.os.Libc, std.os.ExitCleanup, terminal.HostSys,
     }
     fails { std.sys.IoError }
 {
     let paths = std.os.args()
     if !paths.is_empty() && (paths[0] == "--help" || paths[0] == "-h") {
-        std.sys.Stdio.write_out(USAGE)?
+        std.sys.Stdio.write_out("$USAGE${if std.os.windows() { "%APPDATA%\\nib\\config.toml" } else { "~/.config/nib/config.toml" }}.\n")?
         return 0
     }
-    let home = std.sys.Env.var("HOME") ?? ""
+    let home = clean_home(std.sys.home_dir() ?? "")
     let files: Vec<Buffer> = []
     let spots: Vec<Option<(u64, u64)>> = []
-    let here = std.sys.cwd()?
+    let here = clean_path(std.sys.cwd()?)
     let root = here.clone()
     // Keys come from the terminal itself when standard input is a pipe.
     let keys: i32 = 0
+    let piped = false
     for given in paths {
         if given == "-" {
-            if keys != 0 { continue }
+            if piped { continue }
+            piped = true
             if std.sys.Stdio.is_tty(0) {
                 std.sys.Stdio.eprintln("nib: nothing is piped in")
                 return 2
@@ -46,19 +48,27 @@ priv fn start() -> u8
                 },
                 e => fail e,
             }
-            keys = std.os.into_raw(std.sys.Fs.open("/dev/tty", std.sys.OpenHow.ReadWrite)?)
+            match std.os.target() {
+                .Windows => if !keys_from_console() {
+                    std.sys.Stdio.eprintln("nib: needs a terminal")
+                    return 1
+                },
+                // macOS cannot wait for keys on /dev/tty, but it can on the terminal nib writes to.
+                .MacOs => keys = 1,
+                _ => keys = std.os.into_raw(std.sys.Fs.open("/dev/tty", std.sys.OpenHow.ReadWrite)?),
+            }
             spots.push(.None)
             files.push(Buffer.untitled(text))
             continue
         }
-        let (path, spot) = split_spot(if given.starts_with("/") { given.clone() } else { std.path.join(here, given) })
-        let clean = std.path.normalize(path)
+        let (path, spot) = split_spot(path_from(here, given))
+        let clean = clean_path(path)
         if is_folder(clean) {
             root = clean
             continue
         }
         let twice = false
-        for b in files { if std.path.normalize(b.path) == clean { twice = true } }
+        for b in files { if clean_path(b.path) == clean { twice = true } }
         if twice { continue }
         let text = match open_file(path) {
             .Text { text } => text,
@@ -68,7 +78,7 @@ priv fn start() -> u8
                 return 1
             },
         }
-        let folder = std.path.parent(clean) ?? "/"
+        let folder = folder_of(clean)
         spots.push(spot)
         files.push(Buffer.new(path, name_of(clean), short_folder(folder, home), text))
     }
@@ -79,15 +89,16 @@ priv fn start() -> u8
         files.push(Buffer.untitled(""))
     }
     let config = read_config(home)
-    let pid = std.sys.FsSys.getpid().to_u64()
+    let pid = std.os.current_pid().to_u64()
     // The window's size follows when the terminal is set up.
     let app = App.new(move config, move files, 80, 24)
-    app.memory = Memory.at(std.sys.Env.var("XDG_STATE_HOME") ?? "", home, pid)
+    app.memory = Memory.at(state_folder(), home, pid)
     app.home = home.clone()
     app.here = here
     app.root = root
     let data = std.sys.Env.var("XDG_DATA_HOME") ?? ""
-    app.trash = std.path.join(if data.starts_with("/") { data } else { std.path.join(home, ".local/share") }, "Trash")
+    app.trash = std.path.join(if is_absolute(data) { data } else { std.path.join(home, ".local/share") }, "Trash")
+    app.system_trash = !(std.os.target() is .Linux)
     app.zone = (try std.sys.Clock.zone_offset(std.sys.Clock.wall())).ok() ?? 0
     if pick {
         app.show_tree(app.root.clone())
@@ -95,8 +106,14 @@ priv fn start() -> u8
     }
     loop {
         match edit(mut app, spots, keys) {
-            .Done => return 0,
-            .Lost => return 1,
+            .Done => {
+                app.let_go()
+                return 0
+            },
+            .Lost => {
+                app.let_go()
+                return 1
+            },
             .NoTerminal => {
                 std.sys.Stdio.eprintln("nib: needs a terminal")
                 return 1
@@ -107,12 +124,31 @@ priv fn start() -> u8
         let problem = "nib has no folder for its copy"
         if app.memory is .Some(r) { problem = save_with_sudo(r.copy_of(app.buffers[app.current].path), app.target()) }
         app.end_sudo(problem)
-        if app.done { return 0 }
+        if app.done {
+            app.let_go()
+            return 0
+        }
     }
 }
 
-priv fn read_config(home: str) -> Config needs { std.sys.Fs } {
-    match open_file(std.path.join(home, ".config/nib/config.toml")) {
+/// The home folder, or `""` when there is none.
+priv fn clean_home(home: str) -> str { if home.is_empty() { "" } else { clean_path(home) } }
+
+/// The folder for what programs keep between runs, or `""` for the usual place in the home folder.
+priv fn state_folder() -> str needs { std.sys.Env } {
+    let set = std.sys.Env.var("XDG_STATE_HOME") ?? ""
+    slashes(if set.is_empty() && std.os.windows() { std.sys.Env.var("LOCALAPPDATA") ?? "" } else { set })
+}
+
+/// Shows other nibs that this one is done with its copies.
+priv fn App.let_go(app: App) needs { std.sys.Fs, std.os.Libc } {
+    if app.memory is .Some(r) { r.let_go(app.held) }
+}
+
+priv fn read_config(home: str) -> Config needs { std.sys.Fs, std.sys.Env } {
+    let settings = if std.os.windows() { std.sys.Env.var("APPDATA") ?? "" } else { "" }
+    let folder = if settings.is_empty() { std.path.join(home, ".config") } else { slashes(settings) }
+    match open_file(std.path.join(folder, "nib/config.toml")) {
         .Text { text } => Config.parse(text),
         .New => Config.standard(),
         .Refused { why } => {
@@ -136,7 +172,7 @@ priv enum Ended { Done, Lost, NoTerminal, Sudo }
 
 /// Runs nib on the terminal, with the keys from descriptor `keys`. `spots` has where to start in each file, the first time.
 priv fn edit(mut app: App, spots: Vec<Option<(u64, u64)>>, keys: i32) -> Ended
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Clipboard, Git, std.os.Libc, std.os.ExitCleanup, terminal.HostSys }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Clipboard, Git, Trash, std.os.Libc, std.os.ExitCleanup, terminal.HostSys }
 {
     let host = terminal.host_open_fds(keys, 1, terminal.HostOptions { mouse: app.config.mouse })
     if !host.is_tty() {
@@ -161,6 +197,7 @@ priv fn edit(mut app: App, spots: Vec<Option<(u64, u64)>>, keys: i32) -> Ended
         app.clock = std.time.wall_ns()
         let due = app.tend_copies()
         app.tend_marks()
+        app.tend_trash()
         app.draw(mut screen.grid)
         let bytes = screen.present(frame)
         if !host.show(mut screen, bytes) { break }

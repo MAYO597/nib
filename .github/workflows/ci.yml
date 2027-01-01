@@ -39,3 +39,64 @@ jobs:
         with:
           name: nib-linux-x86_64
           path: nib
+
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Blood
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          archive="blood-$BLOOD_VERSION-macos-arm64.tar.gz"
+          cd "$RUNNER_TEMP"
+          gh release download "v$BLOOD_VERSION" -R anomalyco/blood -p "$archive" -p SHA256SUMS.txt
+          grep "  $archive\$" SHA256SUMS.txt | shasum -a 256 -c
+          mkdir blood
+          tar -xzf "$archive" -C blood
+          echo "$RUNNER_TEMP/blood" >> "$GITHUB_PATH"
+      - run: blood check
+      - run: blood build nib.main -o ./nib
+      - run: ./nib --help
+      - run: blood test src
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: nib-macos-arm64
+          path: nib
+
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install Blood
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $archive = "blood-$env:BLOOD_VERSION-windows-x86_64.zip"
+          Set-Location $env:RUNNER_TEMP
+          gh release download "v$env:BLOOD_VERSION" -R anomalyco/blood -p $archive -p SHA256SUMS.txt
+          $line = Get-Content SHA256SUMS.txt | Where-Object { $_.EndsWith("  $archive") }
+          if (!$line -or (Get-FileHash $archive -Algorithm SHA256).Hash -ne $line.Split(" ")[0]) { throw "wrong checksum" }
+          Expand-Archive $archive -DestinationPath blood
+          $exe = Get-ChildItem blood -Recurse -Filter blood.exe | Select-Object -First 1
+          $exe.DirectoryName | Out-File $env:GITHUB_PATH -Append
+      - name: Find the MSVC libraries
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          cmd /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" |
+            Where-Object { $_ -match "^(LIB|INCLUDE|LIBPATH|VCToolsInstallDir|WindowsSdkDir|WindowsSDKVersion|UniversalCRTSdkDir|UCRTVersion)=" } |
+            Out-File $env:GITHUB_ENV -Append
+      - run: blood check
+      - run: blood build nib.main -o nib.exe
+      - run: ./nib.exe --help
+      - run: blood test src
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: nib-windows-x86_64
+          path: nib.exe

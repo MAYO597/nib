@@ -5,7 +5,7 @@ namespace nib
 @derive(Copy, Eq, Show)
 pub enum Wants { Line, Open, New, SaveAs, Rename, Folder }
 
-pub struct Entry { pub name: str, pub folder: bool }
+pub struct Entry { pub name: str, pub folder: bool, pub hidden: bool = false }
 
 /// Where a result of a folder search is: a line, and the bytes of the match.
 pub struct Place { pub path: str, pub line: u64, pub hit: Hit }
@@ -41,7 +41,7 @@ pub fn App.list_room(app: App) -> u64 {
 priv fn App.near(app: App) -> str needs { std.sys.Fs } {
     if !app.node.is_empty() && is_folder(app.node) { return app.node.clone() }
     let path = app.subject()
-    if path.is_empty() { app.root.clone() } else { std.path.parent(std.path.normalize(path)) ?? "/" }
+    if path.is_empty() { app.root.clone() } else { folder_of(clean_path(path)) }
 }
 
 /// The file or folder a command is about: the right-clicked one, or else the current file.
@@ -112,8 +112,9 @@ priv fn App.short_path(app: App, path: str, folder: bool) -> str {
 /// What the user typed as a whole path: `~` is the home folder, and a path without a `/` in front
 /// starts where nib was started.
 pub fn App.full_path(app: App, text: str) -> str {
+    let text = slashes(text)
     if text == "~" || text.starts_with("~/") { return "${app.home}${text[1..text.len()]}" }
-    if text.starts_with("/") { text.clone() } else { std.path.join(app.here, text) }
+    path_from(app.here, text)
 }
 
 /// What is typed, up to and with the last `/`, and the rest.
@@ -131,6 +132,8 @@ pub fn App.lists_files(app: App) -> bool {
 /// after a dot. Only Open lists files: the others need a folder and a new name.
 priv fn App.update_list(mut app: App) needs { std.sys.Fs } {
     if !app.lists_files() { return }
+    // On Windows a typed `\\` counts as `/`.
+    app.prompt.field.text = slashes(app.prompt.field.text)
     let (folder, start) = halves(app.prompt.field.text)
     let path = app.full_path(folder)
     let files = app.wants == .Some(.Open)
@@ -142,7 +145,7 @@ priv fn App.update_list(mut app: App) needs { std.sys.Fs } {
     let shown: Vec<Entry> = []
     for entry in app.prompt.all {
         if !entry.folder && !files { continue }
-        if entry.name.starts_with(".") && !start.starts_with(".") { continue }
+        if entry.hidden && !start.starts_with(".") { continue }
         if std.text.ascii_lower_str(entry.name).starts_with(wanted) { shown.push(entry.clone()) }
     }
     app.prompt.shown = shown
@@ -161,11 +164,10 @@ pub fn entries_of(path: str) -> Vec<Entry> needs { std.sys.Fs } {
             .Symlink => is_folder(std.path.join(path, entry.name)),
             .Other => continue,
         }
-        if folder {
-            folders.push(Entry { name: entry.name.clone(), folder })
-        } else {
-            files.push(Entry { name: entry.name.clone(), folder })
-        }
+        // Windows has a mark for hidden files next to the dot.
+        let hidden = entry.hidden || entry.name.starts_with(".")
+        let found = Entry { name: entry.name.clone(), folder, hidden }
+        if folder { folders.push(found) } else { files.push(found) }
     }
     for file in files { folders.push(file.clone()) }
     folders

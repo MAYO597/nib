@@ -134,6 +134,11 @@ pub struct App {
     pub node: str = ""
     /// Where the trash is, and the seconds east of UTC here.
     pub trash: str = ""
+    /// The system has a trash of its own, and what has to go there next.
+    pub system_trash: bool = false
+    pub to_trash: Option<str> = .None
+    /// The lock that shows other nibs that this one is running, or -1.
+    pub held: i32 = -1
     pub zone: i64 = 0
     /// What to do after `save as`, when it came from closing a file without a name.
     pub after: Then = .Stay
@@ -859,7 +864,7 @@ pub fn App.write_file(mut app: App, then: Then) -> bool needs { std.sys.Fs } {
     } catch {
         std.sys.IoError { kind, .. } => {
             let is_root = std.os.current_euid() is .Some(id) && id == 0
-            if kind is .Denied | .NotPermitted && !is_root && app.memory.is_some() {
+            if kind is .Denied | .NotPermitted && !is_root && app.memory.is_some() && !std.os.windows() {
                 app.asking = .Some(.Sudo { then })
             } else {
                 app.message = "Not saved: ${kind.message()}"
@@ -982,6 +987,7 @@ pub fn App.copy_unsaved(mut app: App) needs { std.sys.Fs } {
 /// `false` when the copy could not be written, which nib says once.
 priv fn App.keep_copy(mut app: App, index: u64) -> bool needs { std.sys.Fs } {
     let .Some(r) = app.memory else { return false }
+    if app.held < 0 { app.held = r.hold() }
     let kept = try {
         r.keep_copy(app.buffers[index].path, app.buffers[index].text().to_owned())?
         true
@@ -1123,24 +1129,24 @@ priv fn moved_index(index: u64, from: u64, to: u64) -> u64 {
 
 /// The name and the folder nib shows for a path.
 pub fn App.name_and_folder(app: App, path: str) -> (str, str) {
-    let clean = std.path.normalize(path)
-    (name_of(clean), short_folder(std.path.parent(clean) ?? "/", app.home))
+    let clean = clean_path(path)
+    (name_of(clean), short_folder(folder_of(clean), app.home))
 }
 
 /// Lists tab `index` in the files panel, when it is not there yet.
 priv fn App.list(mut app: App, index: u64) {
     if app.buffers[index].path.is_empty() { return }
-    let clean = std.path.normalize(app.buffers[index].path)
-    for l in app.listed { if std.path.normalize(l.path) == clean { return } }
+    let clean = clean_path(app.buffers[index].path)
+    for l in app.listed { if clean_path(l.path) == clean { return } }
     let b = app.buffers[index]
     app.listed.push(Listed { path: b.path.clone(), name: b.name.clone(), folder: b.folder.clone() })
 }
 
 /// The tab that shows the file at `path`.
 pub fn App.tab_of(app: App, path: str) -> Option<u64> {
-    let clean = std.path.normalize(path)
+    let clean = clean_path(path)
     for i in 0..app.buffers.len() {
-        if !app.buffers[i].path.is_empty() && std.path.normalize(app.buffers[i].path) == clean { return .Some(i) }
+        if !app.buffers[i].path.is_empty() && clean_path(app.buffers[i].path) == clean { return .Some(i) }
     }
     .None
 }
@@ -1567,9 +1573,9 @@ priv fn App.act(mut app: App, action: Action) needs { std.sys.Fs, Clipboard } {
     if !(action is .Word { .. } | .Nothing) { app.words.clear() }
     match action {
         .Exact | .WholeWord | .Regex => app.change_how(action),
-        .Folder { index } => app.show_tree(std.path.parent(std.path.normalize(app.listed[index].path)) ?? "/"),
+        .Folder { index } => app.show_tree(folder_of(clean_path(app.listed[index].path))),
         .Node { index } => app.take_node(index),
-        .TreeUp => app.show_tree(std.path.parent(app.root) ?? "/"),
+        .TreeUp => app.show_tree(folder_of(app.root)),
         .TreeClose => app.tree = false,
         .Word { index } => {
             app.word = index

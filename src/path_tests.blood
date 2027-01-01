@@ -1,0 +1,37 @@
+namespace nib
+
+test "Windows paths get one look" {
+    let w = std.path.PathFlavor.Windows
+    assert clean_path_in(w, "c:\\Users\\x\\..\\y\\a.txt") == "C:/Users/y/a.txt"
+    assert clean_path_in(w, "C:/Users//y/") == "C:/Users/y"
+    assert clean_path_in(w, "\\\\server\\share\\a") == "//server/share/a"
+    assert folder_of_in(w, "C:/Users/a.txt") == "C:/Users"
+    assert folder_of_in(w, "C:/a.txt") == "C:/"
+    assert folder_of_in(w, "C:/") == "C:/"
+    assert path_from_in(w, "C:/Users/y", "b\\c.txt") == "C:/Users/y/b/c.txt"
+    assert path_from_in(w, "C:/Users/y", "D:\\c.txt") == "D:/c.txt"
+    assert path_from_in(w, "C:/Users/y", "\\c.txt") == "C:/c.txt"
+}
+
+test "other systems keep a backslash in a name" {
+    let p = std.path.PathFlavor.Posix
+    assert clean_path_in(p, "/a/./b\\c") == "/a/b\\c"
+    assert folder_of_in(p, "/a") == "/"
+    assert folder_of_in(p, "/") == "/"
+    assert path_from_in(p, "/h", "a/b") == "/h/a/b"
+    assert path_from_in(p, "/h", "/b") == "/b"
+}
+
+test "names Windows refuses" {
+    for name in ["a:b", "a?", "a\\b", "a.", "a "] { assert is_bad_windows_name(name) }
+    for name in ["a.txt", ".gitignore", "a b"] { assert !is_bad_windows_name(name) }
+}
+
+test "text for Windows is UTF-16 with a zero at the end" {
+    assert utf16_of("a€😀") == [97u16, 8364, 55357, 56832, 0]
+    assert utf16_of("") == [0u16]
+}
+
+test "another kind of line break is not a change for git" {
+    assert compare_lines("one\ntwo\n", "one\r\n2\r\n") == [Mark.Same, .Changed, .Same]
+}

@@ -179,7 +179,7 @@ priv fn App.panel_rows(app: App) -> Vec<PanelRow> {
     let rows: Vec<PanelRow> = []
     if app.tree {
         rows.push(.Root)
-        if app.root != "/" { rows.push(.Up) }
+        if !is_top(app.root) { rows.push(.Up) }
         for i in 0..app.nodes.len() { rows.push(.Node { index: i }) }
         return rows
     }
@@ -222,7 +222,7 @@ priv fn App.draw_panel(mut app: App, mut g: terminal.Grid, c: Palette) {
             .Node { index } => {
                 let node = app.nodes[index].clone()
                 let mark = if !node.folder { "  " } else if node.unfolded { "▾ " } else { "▸ " }
-                let open = !node.folder && node.path == std.path.normalize(app.buffers[app.current].path)
+                let open = !node.folder && node.path == clean_path(app.buffers[app.current].path)
                 let style = if open { bold(c.ink, back) } else { pen(c.ink, back) }
                 let x = std.num.min<u64>(2 + 2 * node.depth, inner - 8)
                 fill(mut g, 0, y, inner, style)

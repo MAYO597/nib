@@ -1,5 +1,5 @@
-/// The system clipboard, through the desktop's own tools: `wl-copy` and `wl-paste` on Wayland,
-/// `xclip` on X11.
+/// The system clipboard. On Linux and macOS through the desktop's own tools: `wl-copy` and `wl-paste`
+/// on Wayland, `xclip` on X11, `pbcopy` and `pbpaste` on macOS.
 namespace nib
 
 pub enum Pasted { Text { text: str }, Empty, Unavailable }
@@ -10,9 +10,10 @@ pub service Clipboard {
     fn read() -> Pasted
 }
 
-pub layer Clipboard.System: Clipboard needs { std.sys.Process, std.sys.Env } {
+pub layer Clipboard.System: Clipboard needs { std.sys.Process, std.sys.Env, WinShell } {
     fn write(text: str) -> bool {
-        let .Some(command) = clipboard_tool("wl-copy", [], ["-selection", "clipboard"]) else { return false }
+        if std.os.target() is .Windows { return write_win_clipboard(text) }
+        let .Some(command) = clipboard_tool("wl-copy", [], "pbcopy", ["-selection", "clipboard"]) else { return false }
         // The tool stays behind to serve the text, so it must not hold on to our output.
         command.stdout = .Null
         command.stderr = .Null
@@ -27,8 +28,9 @@ pub layer Clipboard.System: Clipboard needs { std.sys.Process, std.sys.Env } {
     }
 
     fn read() -> Pasted {
+        if std.os.target() is .Windows { return read_win_clipboard() }
         let .Some(command) = clipboard_tool(
-            "wl-paste", ["--no-newline", "--type", "text"], ["-selection", "clipboard", "-o"],
+            "wl-paste", ["--no-newline", "--type", "text"], "pbpaste", ["-selection", "clipboard", "-o"],
         ) else { return .Unavailable }
         try {
             let text = std.sys.Process.run(command)?.stdout
@@ -46,9 +48,16 @@ pub layer Clipboard.Absent: Clipboard {
     fn read() -> Pasted { .Unavailable }
 }
 
-priv fn clipboard_tool(wayland: str, move wayland_args: Vec<str>, move x11_args: Vec<str>) -> Option<std.sys.Command>
+priv fn clipboard_tool(wayland: str, move wayland_args: Vec<str>, mac: str, move x11_args: Vec<str>) -> Option<std.sys.Command>
     needs { std.sys.Env }
 {
+    if std.os.target() is .MacOs {
+        // These two go by the locale, which is not UTF-8 in every terminal.
+        let command = std.sys.command("/usr/bin/env")
+        command.args = ["LC_CTYPE=UTF-8", mac.clone()]
+        command.timeout_ns = 3_000_000_000
+        return .Some(command)
+    }
     let has_wayland = !(std.sys.Env.var("WAYLAND_DISPLAY") ?? "").is_empty()
     let has_x11 = !(std.sys.Env.var("DISPLAY") ?? "").is_empty()
     if !has_wayland && !has_x11 { return .None }

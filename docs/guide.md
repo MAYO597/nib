@@ -95,6 +95,12 @@ kitty uses these keys to switch its own tabs, so they do not reach nib. Add this
     map --when-focus-on var:in_editor kitty_mod+left
     map --when-focus-on var:in_editor kitty_mod+right
 
+### On macOS
+
+The shortcuts use Ctrl, as on Linux. Those with Alt need a terminal that sends Option as Alt, such as
+`macos_option_as_alt yes` in kitty, or "Use Option as Meta key" in Terminal. macOS itself uses Ctrl with the
+arrows to switch spaces; that can be turned off in its keyboard settings.
+
 ## Keeping your work
 
 - **Another program changes an open file:** nib shows the new text when you come back to its window,
@@ -103,7 +109,7 @@ kitty uses these keys to switch its own tabs, so they do not reach nib. Add this
 - **The terminal closes or nib is killed:** nib keeps a copy of unsaved text, written about 0.3
   seconds after an edit (and a second later for each megabyte). Open the file again and nib asks
   whether to restore it. Copies are in `~/.local/state/nib`, or `$XDG_STATE_HOME/nib`, where only you
-  can read them. Saving, discarding or undoing the changes removes the copy.
+  can read them, or in `%LOCALAPPDATA%\nib` on Windows. Saving, discarding or undoing the changes removes the copy.
 
 ### Files only root may write
 
@@ -113,7 +119,7 @@ does not work, nib comes back with your text and says so.
 
 ## Settings
 
-nib reads `~/.config/nib/config.toml` when it starts. Everything in it is optional:
+nib reads `~/.config/nib/config.toml` when it starts, or `%APPDATA%\nib\config.toml` on Windows. Everything in it is optional:
 
 ```toml
 theme = "ink"        # ink, paper or system
@@ -136,7 +142,7 @@ The other names under `[keys]` are `replace`, `undo`, `redo`, `files`, `cut`, `c
 
 ## Clipboard
 
-On Wayland nib uses `wl-copy` and `wl-paste`, on X11 `xclip`. Without them it asks the terminal to
+macOS and Windows have one clipboard, which nib uses. On Wayland nib uses `wl-copy` and `wl-paste`, on X11 `xclip`. Without them it asks the terminal to
 copy (OSC 52, which not every terminal allows), and Ctrl+V pastes what was last copied in nib. The
 terminal's own paste works everywhere.
 

@@ -5,6 +5,7 @@ namespace nib
 pub enum Opened { Text { text: str }, New, Refused { why: str } }
 
 pub const NO_FOLDER: str = "its folder does not exist"
+pub const BAD_NAME: str = "has a name that Windows does not allow"
 pub const NOT_A_FILE: str = "is not a regular file"
 pub const NOT_TEXT: str = "is not UTF-8 text"
 
@@ -12,8 +13,8 @@ pub fn open_file(path: str) -> Opened needs { std.sys.Fs } {
     try {
         let real = std.path.resolve(path)?
         if !std.sys.Fs.exists(real)? {
-            let folder = std.path.parent(real) ?? "/"
-            return if std.sys.Fs.exists(folder)? { .New } else { .Refused { why: NO_FOLDER } }
+            if std.os.windows() && is_bad_windows_name(name_of(path)) { return .Refused { why: BAD_NAME } }
+            return if std.sys.Fs.exists(folder_of(real))? { .New } else { .Refused { why: NO_FOLDER } }
         }
         match std.sys.Fs.stat(real)?.kind {
             std.sys.FileKind.File => {},

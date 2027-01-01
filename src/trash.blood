@@ -1,0 +1,39 @@
+/// The trash of macOS and Windows. On Linux nib fills the trash itself, in `tree.blood`.
+namespace nib
+
+pub service Trash {
+    /// Moves the file or folder at `path` to the trash. Returns what went wrong, or `""`.
+    fn take(path: str) -> str
+}
+
+pub layer Trash.System: Trash needs { std.sys.Process, WinShell } {
+    fn take(path: str) -> str {
+        match std.os.target() {
+            .Windows => recycle(path),
+            .MacOs => {
+                let command = std.sys.command("/usr/bin/trash")
+                command.args = [path.clone()]
+                command.timeout_ns = 30_000_000_000
+                try {
+                    let _ = std.sys.Process.run(command)?
+                    ""
+                } catch {
+                    std.sys.IoError { kind, .. } if kind is .NotFound => "needs macOS 15 or newer",
+                    std.sys.IoError { kind, .. } => kind.message(),
+                    std.sys.Nonzero { .. } => "macOS did not do it",
+                }
+            },
+            _ => "not on this system",
+        }
+    }
+}
+
+/// Does what the user said yes to since the last time.
+pub fn App.tend_trash(mut app: App) needs { Trash, std.sys.Fs } {
+    let path = (app.to_trash ?? "").clone()
+    if path.is_empty() { return }
+    app.to_trash = .None
+    let problem = Trash.take(path)
+    if problem.is_empty() && is_there(path) { problem = "it is still there" }
+    if problem.is_empty() { app.thrown_away(path, "Moved to the trash") } else { app.message = "Not deleted: $problem" }
+}

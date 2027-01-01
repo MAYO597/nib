@@ -34,7 +34,7 @@ pub fn App.find_in_folder(mut app: App) needs { std.sys.Fs } {
     while !full && (try folders.pop()).ok() is .Some(folder) {
         let inside: Vec<str> = []
         for entry in (try std.sys.Fs.list(folder)).ok() ?? [] {
-            if entry.name.starts_with(".") || entry.name == "node_modules" { continue }
+            if entry.hidden || entry.name.starts_with(".") || entry.name == "node_modules" { continue }
             let path = std.path.join(folder, entry.name)
             if entry.kind is .Dir { inside.push(path.clone()) }
             if full || !(entry.kind is .File) { continue }

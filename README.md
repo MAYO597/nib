@@ -36,8 +36,9 @@ the shortcuts you already know: Ctrl+S saves, Ctrl+Z undoes, Ctrl+F finds.
 
 ## Install
 
-nib runs on Linux. Support for macOS and Windows is being worked on in the
-[`macos-windows`](https://github.com/MAYO597/nib/tree/macos-windows) branch and is not ready yet.
+nib runs on Linux. This branch adds macOS 15 or newer on Apple silicon, and Windows 10 and 11. **Nobody has used
+it there yet.** Build it on the system it is for; on Windows that also needs the MSVC C++ Build Tools and the
+Windows SDK.
 
 There are no ready-made downloads yet, so you build it yourself. You need
 [Blood](https://github.com/anomalyco/blood#install) 0.0.30 and Clang 16 or newer.

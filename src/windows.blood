@@ -1,0 +1,144 @@
+/// What nib asks Windows itself: the clipboard, the recycle bin, and the keyboard when something is
+/// piped in.
+namespace nib
+
+/// What `SHFileOperationW` has to do.
+@repr(C) @derive(Copy)
+pub struct WinFileOperation {
+    pub window: u64 = 0
+    pub what: u32
+    pub from: u64
+    pub to: u64 = 0
+    pub flags: u16
+    pub aborted: i32 = 0
+    pub names: u64 = 0
+    pub title: u64 = 0
+}
+
+pub extern service WinShell {
+    @target(os: "windows")
+    fn open_clipboard(window: u64) -> i32 = "OpenClipboard";
+    @target(os: "windows")
+    fn close_clipboard() -> i32 = "CloseClipboard";
+    @target(os: "windows")
+    fn empty_clipboard() -> i32 = "EmptyClipboard";
+    @target(os: "windows")
+    fn get_clipboard(format: u32) -> u64 = "GetClipboardData";
+    @target(os: "windows")
+    fn set_clipboard(format: u32, block: u64) -> u64 = "SetClipboardData";
+    @target(os: "windows")
+    fn alloc(flags: u32, size: u64) -> u64 = "GlobalAlloc";
+    @target(os: "windows")
+    fn free(block: u64) -> u64 = "GlobalFree";
+    @target(os: "windows")
+    fn lock(block: u64) -> u64 = "GlobalLock";
+    @target(os: "windows")
+    fn unlock(block: u64) -> i32 = "GlobalUnlock";
+    @target(os: "windows")
+    fn length(text: u64) -> i32 = "lstrlenW";
+    @target(os: "windows")
+    fn copy_out(@ptr mut to: [u16], text: u64, most: i32) -> u64 = "lstrcpynW";
+    @target(os: "windows")
+    fn copy_in(to: u64, @ptr text: [u16]) -> u64 = "lstrcpyW";
+    @target(os: "windows")
+    fn file_operation(mut operation: WinFileOperation) -> i32 = "SHFileOperationW";
+    @target(os: "windows")
+    fn open_file(@ptr name: [u16], access: u32, share: u32, security: u64, how: u32, flags: u32, template: u64) -> u64 = "CreateFileW";
+    @target(os: "windows")
+    fn set_std_handle(which: i32, handle: u64) -> i32 = "SetStdHandle";
+}
+
+/// `text` as Windows has it, with a zero at the end.
+pub fn utf16_of(text: str) -> Vec<u16> {
+    let units: Vec<u16> = []
+    for c in text.chars() {
+        if c == 0 { continue }
+        if c < 65536 {
+            units.push(c.to_u16())
+        } else {
+            units.push((55296 + (c - 65536) / 1024).to_u16())
+            units.push((56320 + (c - 65536) % 1024).to_u16())
+        }
+    }
+    units.push(0)
+    units
+}
+
+/// A block of Windows' memory with `text` and two zeros, or 0.
+priv fn block_of(text: str, flags: u32) -> u64 needs { WinShell } {
+    if std.os.target() != .Windows { return 0 }
+    let units = utf16_of(text)
+    let block = WinShell.alloc(flags, 2 * units.len() + 2)
+    if block == 0 { return 0 }
+    let at = WinShell.lock(block)
+    if at == 0 {
+        let _ = WinShell.free(block)
+        return 0
+    }
+    let _ = WinShell.copy_in(at, units.view_of())
+    let _ = WinShell.unlock(block)
+    block
+}
+
+priv const UNICODE_TEXT: u32 = 13
+/// Memory that Windows may move, as the clipboard wants it, and that starts as zeros.
+priv const MOVABLE_ZEROS: u32 = 66
+priv const FIXED_ZEROS: u32 = 64
+
+pub fn write_win_clipboard(text: str) -> bool needs { WinShell } {
+    if std.os.target() != .Windows { return false }
+    let block = block_of(text.replace("\r\n", "\n").replace("\n", "\r\n"), MOVABLE_ZEROS)
+    if block == 0 { return false }
+    if WinShell.open_clipboard(0) == 0 {
+        let _ = WinShell.free(block)
+        return false
+    }
+    let _ = WinShell.empty_clipboard()
+    // From here on the block belongs to Windows, unless it did not take it.
+    let taken = WinShell.set_clipboard(UNICODE_TEXT, block) != 0
+    let _ = WinShell.close_clipboard()
+    if !taken { let _ = WinShell.free(block) }
+    taken
+}
+
+pub fn read_win_clipboard() -> Pasted needs { WinShell } {
+    if std.os.target() != .Windows { return .Unavailable }
+    if WinShell.open_clipboard(0) == 0 { return .Unavailable }
+    let units: Vec<u16> = []
+    let block = WinShell.get_clipboard(UNICODE_TEXT)
+    let at = if block == 0 { 0 } else { WinShell.lock(block) }
+    if at != 0 {
+        let size = WinShell.length(at)
+        if size > 0 {
+            units = Vec.filled<u16>(size.to_u64() + 1, 0)
+            let _ = WinShell.copy_out(mut units.items.slice_mut(0, size.to_u64() + 1), at, size + 1)
+            let _ = try units.pop()
+        }
+        let _ = WinShell.unlock(block)
+    }
+    let _ = WinShell.close_clipboard()
+    if units.is_empty() { return .Empty }
+    let text = (try std.sys.utf16_to_utf8(units)).ok() ?? ""
+    if text.is_empty() { .Empty } else { .Text { text } }
+}
+
+/// Moves `path` to the recycle bin. When it cannot go there, Windows asks before it deletes it for good.
+pub fn recycle(path: str) -> str needs { WinShell } {
+    if std.os.target() != .Windows { return "not on this system" }
+    let from = block_of(path.replace("/", "\\"), FIXED_ZEROS)
+    if from == 0 { return "out of memory" }
+    // Delete; undoable, without the usual question, progress window or error window, but with a warning.
+    let operation = WinFileOperation { what: 3, from, flags: 64 + 16 + 4 + 1024 + 16384 }
+    let code = WinShell.file_operation(mut operation)
+    let _ = WinShell.free(from)
+    if code != 0 { "Windows error $code" } else if operation.aborted != 0 { "cancelled" } else { "" }
+}
+
+/// Lets the console's keyboard stand in for the pipe on standard input.
+pub fn keys_from_console() -> bool needs { WinShell } {
+    if std.os.target() != .Windows { return false }
+    let name = utf16_of("CONIN$$")
+    // To read and write, shared with others, and only if it is there.
+    let handle = WinShell.open_file(name.view_of(), 3221225472, 3, 0, 3, 0, 0)
+    handle != 0 && handle != std.u64.MAX && WinShell.set_std_handle(-10, handle) != 0
+}

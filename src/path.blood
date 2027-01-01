@@ -1,0 +1,52 @@
+/// Paths. Inside nib they have `/` between their parts on every system, which Windows takes as well.
+namespace nib
+
+/// `path` with `/` between its parts.
+pub fn slashes(path: str) -> str { slashes_in(std.path.host_flavor(), path) }
+
+pub fn slashes_in(flavor: std.path.PathFlavor, path: str) -> str {
+    // Windows reads a path that starts with `\\\\?\\` as it is, so its `\\` must stay.
+    if flavor is .Posix || std.path.win_is_verbatim_path(path) { return path.clone() }
+    path.replace("\\", "/")
+}
+
+/// `path` without `.`, `..` and doubled separators, so that equal paths look equal.
+pub fn clean_path(path: str) -> str { clean_path_in(std.path.host_flavor(), path) }
+
+pub fn clean_path_in(flavor: std.path.PathFlavor, path: str) -> str {
+    let clean = slashes_in(flavor, std.path.normalize_in(flavor, path))
+    if flavor is .Posix || clean.len() < 2 || clean.byte(1) != ':' { return clean }
+    // `c:` and `C:` are the same drive.
+    let drive = std.text.ascii_upper_str(clean[0..1].clone())
+    let rest = clean[1..clean.len()].clone()
+    "$drive$rest"
+}
+
+/// The folder `path` is in. The top folder is in itself.
+pub fn folder_of(path: str) -> str { folder_of_in(std.path.host_flavor(), path) }
+
+pub fn folder_of_in(flavor: std.path.PathFlavor, path: str) -> str {
+    let up = (try std.path.parent_in(flavor, path)).ok()
+    slashes_in(flavor, up ?? if flavor is .Posix { "/" } else { path.clone() })
+}
+
+/// `path` as seen from the folder `here`.
+pub fn path_from(here: str, path: str) -> str { path_from_in(std.path.host_flavor(), here, path) }
+
+pub fn path_from_in(flavor: std.path.PathFlavor, here: str, path: str) -> str {
+    slashes_in(flavor, std.path.anchor_in(flavor, here, path))
+}
+
+pub fn is_absolute(path: str) -> bool { std.path.is_abs_in(std.path.host_flavor(), path) }
+
+/// Whether there is no folder above `path`.
+pub fn is_top(path: str) -> bool { std.path.is_root_in(std.path.host_flavor(), path) }
+
+/// Whether Windows refuses `name`, or would take it for something else than a file's name.
+pub fn is_bad_windows_name(name: str) -> bool {
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b < 32 || b == '\\' || b == ':' || b == '*' || b == '?' || b == '"' || b == '<' || b == '>' || b == '|' { return true }
+    }
+    name.ends_with(".") || name.ends_with(" ")
+}

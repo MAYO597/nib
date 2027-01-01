@@ -15,10 +15,10 @@ priv const MOST_BASE: u64 = 8_000_000
 pub layer Git.System: Git needs { std.sys.Process, std.sys.Fs } {
     fn base(path: str) -> Option<str> {
         try {
-            let real = std.path.resolve(path)?
+            let real = slashes(std.path.resolve(path)?)
             let command = std.sys.command("git")
             // Unlike `git show` this never runs a program the repository names.
-            command.args = ["-C", std.path.parent(real) ?? "/", "cat-file", "blob", ":./${name_of(real)}"]
+            command.args = ["-C", folder_of(real), "cat-file", "blob", ":./${name_of(real)}"]
             command.stderr = .Null
             command.timeout_ns = 2_000_000_000
             let ran = std.sys.run_bytes(command, MOST_BASE)?
@@ -106,8 +106,14 @@ pub fn compare_lines(old: str, new: str) -> Vec<Mark> {
 }
 
 priv fn same_line(old: str, a: Vec<u64>, i: u64, new: str, b: Vec<u64>, j: u64) -> bool {
-    let size = a[i + 1] - a[i]
-    size == b[j + 1] - b[j] && old[a[i]..a[i] + size - 1] == new[b[j]..b[j] + size - 1]
+    old[a[i]..line_end(old, a, i)] == new[b[j]..line_end(new, b, j)]
+}
+
+/// Where line `i` ends, before its line break. Git on Windows turns CRLF into LF in what it keeps, so
+/// the kind of line break does not count as a change.
+priv fn line_end(text: str, starts: Vec<u64>, i: u64) -> u64 {
+    let end = starts[i + 1] - 1
+    if end > starts[i] && text.byte(end - 1) == '\r' { end - 1 } else { end }
 }
 
 /// More differences than this in one stretch count as one big change.
