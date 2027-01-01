@@ -153,7 +153,7 @@ test "new shortcuts" {
         // A key that does something else, one that types and one that nib needs.
         let typed = "Use Ctrl or Alt with a letter, or a function key"
         let refused: Vec<(u32, u8, str)> = [
-            ('f', terminal.MOD_CTRL, "ctrl+f is already: Find"), ('x', 0, typed), (terminal.KEY_UP, 0, typed),
+            ('f', terminal.MOD_CTRL, "ctrl+f is already: Find"), ('x', 0, typed.clone()), (terminal.KEY_UP, 0, typed),
             ('1', terminal.MOD_ALT, "alt+1 always does the same in nib"),
         ]
         for (code, mods, says) in refused {
