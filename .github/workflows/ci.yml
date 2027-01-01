@@ -124,7 +124,7 @@ jobs:
         run: |
           $version = [regex]::Match((Get-Content package.blood -Raw), '(?m)^ *version: "(.*)"').Groups[1].Value
           $name = "nib-$version-windows-x86_64"
-          $blood = Split-Path (Get-Command blood).Source
+          $blood = "$env:RUNNER_TEMP/blood"
           New-Item -ItemType Directory "$name/licenses/blood" | Out-Null
           Copy-Item nib.exe $name
           Copy-Item LICENSE "$name/LICENSE.txt"
