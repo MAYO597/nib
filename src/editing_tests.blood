@@ -71,9 +71,9 @@ test "folding all and opening all" {
     app.toggle_folds()
     assert app.file().folds.len() == 2
     let g = drawn(mut app)
-    assert screen_row(g, 2).contains("1 ▸fn a() {  ⋯ 5 lines")
+    assert screen_row(g, 2).contains("1  fn a() {  ⋯ 5 lines")
     assert screen_row(g, 3).contains("7  }")
-    assert screen_row(g, 5).contains("▸fn b() {  ⋯ 1 line")
+    assert screen_row(g, 5).contains("fn b() {  ⋯ 1 line")
     app.toggle_folds()
     assert app.file().folds.is_empty()
     // The title around everything stays open.

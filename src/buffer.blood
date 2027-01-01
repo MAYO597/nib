@@ -26,7 +26,7 @@ pub struct Buffer {
     priv saved_encoding: Encoding
     priv doc: ui.doc.Document
     priv starts: Vec<u64>
-    /// `painters[i]` is the colouring state at the start of line `i`, for the lines seen so far.
+    /// `painters[i]` is the coloring state at the start of line `i`, for the lines seen so far.
     priv painters: Vec<Painter>
     pub anchor: u64 = 0
     pub caret: u64 = 0
@@ -150,7 +150,7 @@ priv fn Buffer.follow(mut b: Buffer, delta: ui.doc.EditDelta) {
     let in_front = delta.at == b.starts[first]
     let rest = b.starts.slice(last + 1, b.starts.len())
     b.starts.truncate(first + 1)
-    // Colouring from there on may have changed.
+    // Coloring from there on may have changed.
     if b.painters.len() > first + 1 { b.painters.truncate(first + 1) }
     let at = delta.at
     let end = delta.at + delta.inserted_len
@@ -167,7 +167,7 @@ priv fn Buffer.follow(mut b: Buffer, delta: ui.doc.EditDelta) {
 
 priv fn Buffer.note_change(mut b: Buffer) { b.changed = b.encoding != b.saved_encoding || b.doc.text() != b.saved }
 
-/// The colouring of `line`.
+/// The coloring of `line`.
 pub fn Buffer.paint(mut b: Buffer, line: u64, mut out: Vec<Span>) {
     while b.painters.len() <= line + 1 {
         let last = b.painters.len() - 1
@@ -439,7 +439,7 @@ pub fn Buffer.mark_saved(mut b: Buffer) {
     b.run = .None
 }
 
-/// The file is now the one at `path`. Its name decides the colouring.
+/// The file is now the one at `path`. Its name decides the coloring.
 pub fn Buffer.rename(mut b: Buffer, path: str, name: str, folder: str) {
     b.path = path.clone()
     b.name = name.clone()

@@ -208,6 +208,6 @@ pub fn App.draw_fold(mut app: App, mut g: terminal.Grid, c: Palette, tab: u64, f
     let count = fold.last - fold.head
     let label = if count == 1 { " ⋯ 1 line " } else { " ⋯ $count lines " }
     let width = std.num.min<u64>(label.str_width(), less(edge, x))
-    put(mut g, x, y, width, label, pen(if app.hovered(x, y, width) { c.ink } else { c.dim }, c.hit))
+    put(mut g, x, y, width, label, pen(if app.hovered(x, y, width) { c.ink } else { c.dim }, c.hover))
     app.zones.push(Zone { x, y, width, action: .Fold { tab, line: fold.head } })
 }

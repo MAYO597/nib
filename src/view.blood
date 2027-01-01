@@ -307,7 +307,7 @@ priv struct Look {
     active: bool, cursor: bool
     /// The terminal draws the main cursor, so the others are underlined.
     thin: bool
-    /// Code is in colour.
+    /// Code is in color.
     colored: bool
     sels: Vec<Sel>
     /// The brackets that belong together.
@@ -404,7 +404,7 @@ priv fn App.draw_line(mut app: App, mut g: terminal.Grid, colors: Palette, look:
             }
         }
         for place in mistakes {
-            if glyph.start >= place.from && glyph.start < place.to { style = terminal.style_full(c.red, c.back, terminal.ATTR_UNDERLINE) }
+            if glyph.start >= place.from && glyph.start < place.to { style = terminal.style_full(c.red, style.bg, terminal.attr_with(style.attr, terminal.ATTR_UNDERLINE)) }
         }
         if hit < app.search.hits.len() && app.search.hits[hit].from < glyph.end {
             style = if hit == app.search.hit { look.solid } else { pen(c.ink, c.hit) }
@@ -446,7 +446,7 @@ priv fn App.selected_style(app: App, c: Palette, look: Look, near: Vec<Sel>, gly
 }
 
 /// The line number, the sign of a bookmark or else the mark of a line that git has otherwise, and the sign
-/// of a fold. A block that can be folded only shows its sign under the pointer.
+/// that folds or opens a block, as long as the pointer is there.
 priv fn App.draw_margin(mut app: App, mut g: terminal.Grid, c: Palette, look: Look, row: Row, y: u64, rows: u64) {
     let p = look.places
     if row.sub == 0 && p.numbers > 0 {
@@ -459,8 +459,8 @@ priv fn App.draw_margin(mut app: App, mut g: terminal.Grid, c: Palette, look: Lo
     if row.sub == 0 {
         let folded = app.buffers[look.tab].fold_at(row.line).is_some()
         let hovered = app.hovered(p.x, TEXT_Y + y, p.numbers + 2)
-        if folded || (hovered && app.buffers[look.tab].block_at(row.line).is_some()) {
-            put(mut g, x + 1, TEXT_Y + y, 1, if folded { "▸" } else { "▾" }, pen(if hovered { c.ink } else { c.dim }, c.back))
+        if hovered && (folded || app.buffers[look.tab].block_at(row.line).is_some()) {
+            put(mut g, x + 1, TEXT_Y + y, 1, if folded { "▸" } else { "▾" }, pen(c.ink, c.back))
             app.zones.push(Zone { x: x + 1, y: TEXT_Y + y, width: 1, action: .Fold { tab: look.tab, line: row.line } })
         }
         if app.buffers[look.tab].bookmarks.contains(row.line) {

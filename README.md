@@ -29,7 +29,7 @@ the shortcuts you already know: Ctrl+S saves, Ctrl+Z undoes, Ctrl+F finds.
 - Change colors, layout, editing and every shortcut on a settings page in nib itself
 - Get unsaved text back after a crash, and a question before nib overwrites what another program saved
 
-Code has no colours unless you turn them on: keywords are bold and comments are dimmed. There are four themes,
+Code has no colors unless you turn them on: keywords are bold and comments are dimmed. There are four themes,
 and you can change every color in them.
 
 | Two files side by side | Find in a folder |

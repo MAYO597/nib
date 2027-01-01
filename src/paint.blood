@@ -1,16 +1,16 @@
-/// Code colouring with weight alone: keywords and headings are bold, comments, flags and
-/// finished to-dos are dimmed, everything else is plain. The settings can add colours to that.
+/// Code coloring with weight alone: keywords and headings are bold, comments, flags and
+/// finished to-dos are dimmed, everything else is plain. The settings can add colors to that.
 namespace nib
 
 @derive(Copy, Eq, Show)
 pub enum Weight { Plain, Bold, Dim }
 
-/// What a piece of code is, for its colour.
+/// What a piece of code is, for its color.
 @derive(Copy, Eq, Show)
 pub enum Hue { None, Keyword, String, Number, Type, Function }
 
-/// Bytes `start..end` of one line, drawn with `weight`, and with the colour of `hue` when code is in
-/// colour. Text that is plain either way has no span.
+/// Bytes `start..end` of one line, drawn with `weight`, and with the color of `hue` when code is in
+/// color. Text that is plain either way has no span.
 @derive(Copy, Eq, Show)
 pub struct Span { pub start: u64, pub end: u64, pub weight: Weight, pub hue: Hue = .None }
 
@@ -28,7 +28,7 @@ pub fn Hue.color(h: Hue, c: Palette) -> terminal.Color {
 @derive(Copy, Eq, Show)
 pub enum Syntax { Plain, Markdown, Shell, Config, Code }
 
-/// Colours a file one line at a time, top to bottom. Copy it to remember the state at a line.
+/// Colors a file one line at a time, top to bottom. Copy it to remember the state at a line.
 @derive(Copy)
 pub struct Painter {
     pub syntax: Syntax
@@ -112,14 +112,14 @@ pub fn comment_marks(name: str, first_line: str) -> Option<(str, str)> {
     }
 }
 
-/// What the text is written in, as the colouring has it.
+/// What the text is written in, as the coloring has it.
 pub fn Buffer.syntax(b: Buffer) -> Syntax { b.painters[0].syntax }
 pub fn Buffer.is_markdown(b: Buffer) -> bool { b.syntax() is .Markdown }
 
 /// Whether blanks at the end of a line mean something, as in Markdown, where two of them break the line.
 pub fn keeps_blanks(name: str) -> bool { language_of(name, "") == "markdown" }
 
-/// Picks the colouring from what the file is written in.
+/// Picks the coloring from what the file is written in.
 pub fn Painter.for_file(name: str, first_line: str) -> Painter {
     let language = language_of(name, first_line)
     if language == "markdown" {

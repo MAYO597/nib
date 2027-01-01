@@ -2,7 +2,7 @@
 /// in the file is reported in the bottom bar instead of stopping nib.
 namespace nib
 
-/// Every setting but the colours and the shortcuts.
+/// Every setting but the colors and the shortcuts.
 @derive(Copy, Eq, Show)
 pub enum Setting {
     Theme, CodeColors, Cursor, CursorBlink, CurrentLine, LineNumbers, ShowBlanks, Ruler
@@ -42,7 +42,7 @@ pub struct Spec {
 /// The value of a setting for one kind of file, such as `md`.
 priv struct Own { file: str, setting: Setting, value: str }
 
-/// Another colour for a part of a theme.
+/// Another color for a part of a theme.
 priv struct Tint { theme: Theme, name: str, color: u32 }
 
 /// What a shortcut can do.
@@ -93,7 +93,7 @@ pub fn Command.label(c: Command) -> str {
         .Commands => "All commands",
         .GoToFile => "Go to file",
         .Recent => "Recent files",
-        .Symbols => "Go to function, heading",
+        .Symbols => "Go to function or heading",
         .Bookmark => "Set or clear bookmark",
         .NextBookmark => "Next bookmark",
         .Bookmarks => "Bookmarks",
@@ -306,14 +306,14 @@ pub fn Config.style(c: Config, name: str) -> Style {
 /// The kind of file the settings go by: what follows the last dot, or the whole name without one.
 pub fn file_kind(name: str) -> str { after_last(std.text.ascii_lower_str(name), '.') }
 
-/// The theme's colours, with the changes from the settings.
+/// The theme's colors, with the changes from the settings.
 pub fn Config.palette(c: Config, theme: Theme) -> Palette {
     let palette = theme.palette()
     for tint in c.tints { if tint.theme == theme { palette.set(tint.name, tint.color) } }
     palette
 }
 
-/// The colour the settings give a part of `theme`, if any.
+/// The color the settings give a part of `theme`, if any.
 pub fn Config.tint(c: Config, theme: Theme, name: str) -> Option<u32> {
     for tint in c.tints { if tint.theme == theme && tint.name == name { return .Some(tint.color) } }
     .None

@@ -35,7 +35,7 @@ Every pull request runs the same commands.
 | `words.blood`, `marks.blood`, `paint.blood` | completion, git marks, bold and dimmed code |
 | `spelling.blood`, `preview.blood` | spell check, and the Markdown preview |
 | `files.blood`, `encoding.blood`, `memory.blood`, `sudo.blood` | reading and writing files, what nib keeps between runs, files only root may write |
-| `config.blood`, `settings.blood`, `theme.blood` | the settings file, the settings page, and the themes and their colours |
+| `config.blood`, `settings.blood`, `theme.blood` | the settings file, the settings page, and the themes and their colors |
 | `clipboard.blood` | the clipboard |
 
 The tests are next to the code, in `*_tests.blood`. Most of them press keys and click on a screen in memory, so

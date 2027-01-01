@@ -15,7 +15,7 @@ pub struct Settings {
     pub picked: u64 = 0
     pub top: u64 = 0
     pub taking: Taking = .Nothing
-    /// The colour that is being typed.
+    /// The color that is being typed.
     pub typed: Field = Field {}
 }
 
@@ -35,7 +35,7 @@ priv fn PageRow.takes_keys(r: PageRow) -> bool { !(r is .Blank | .Heading { .. }
 /// The kind of file the page can be about, or `""` when the current text has no file.
 priv fn App.page_kind(app: App) -> str { if app.file().path.is_empty() { "" } else { file_kind(app.file().name) } }
 
-/// The rows of the page: the settings by what they are about, the colours, and then the shortcuts.
+/// The rows of the page: the settings by what they are about, the colors, and then the shortcuts.
 priv fn App.page_rows(app: App) -> Vec<PageRow> {
     let rows: Vec<PageRow> = []
     if !app.page_kind().is_empty() { rows.push(.Scope) }
@@ -148,7 +148,7 @@ priv fn App.step_setting(mut app: App, forward: bool) needs { std.sys.Fs } {
     if !forward && now > 0 { app.set_row(index, now - 1) }
 }
 
-/// Enter: the next value, another colour or a new shortcut.
+/// Enter: the next value, another color or a new shortcut.
 priv fn App.use_setting(mut app: App) needs { std.sys.Fs } {
     let index = app.settings.picked
     let rows = app.page_rows()
@@ -156,7 +156,7 @@ priv fn App.use_setting(mut app: App) needs { std.sys.Fs } {
     if values.is_empty() { app.start_taking(rows[index]) } else { app.set_row(index, (now + 1) % values.len()) }
 }
 
-/// Waits for the keys of a shortcut or for a colour.
+/// Waits for the keys of a shortcut or for a color.
 priv fn App.start_taking(mut app: App, row: PageRow) {
     match row {
         .Shortcut { .. } => app.settings.taking = .Keys,
@@ -169,7 +169,7 @@ priv fn App.start_taking(mut app: App, row: PageRow) {
     }
 }
 
-/// The values a row offers, and which one it has. None for a colour or a shortcut.
+/// The values a row offers, and which one it has. None for a color or a shortcut.
 priv fn App.choices(app: App, row: PageRow) -> (Vec<str>, u64) {
     match row {
         .Scope => {
@@ -232,7 +232,7 @@ pub fn App.set_row(mut app: App, index: u64, value: u64) needs { std.sys.Fs } {
     }
 }
 
-/// Whether the settings file has something for this row that can go: a colour, or a value for one kind of
+/// Whether the settings file has something for this row that can go: a color, or a value for one kind of
 /// file.
 priv fn App.can_reset(app: App, row: PageRow) -> bool {
     match row {
@@ -256,7 +256,7 @@ pub fn App.reset_row(mut app: App, index: u64) needs { std.sys.Fs } {
 
 priv fn App.path_of_color(app: App, name: str) -> str { "colors.${app.theme.name()}.$name" }
 
-/// A key while a colour is typed. Without a colour, Enter goes back to the one of the theme.
+/// A key while a color is typed. Without a color, Enter goes back to the one of the theme.
 priv fn App.key_color(mut app: App, chord: Chord) needs { std.sys.Fs, Clipboard } {
     if app.config.command(chord) == .Some(.Paste) { return app.paste_clipboard() }
     if !(key_of(chord.code) is .Enter) {
@@ -431,7 +431,7 @@ priv fn App.draw_setting(mut app: App, mut g: terminal.Grid, c: Palette, row: Pa
     }
 }
 
-/// Draws a colour and its code, or the code that is being typed.
+/// Draws a color and its code, or the code that is being typed.
 priv fn App.draw_color(app: App, mut g: terminal.Grid, c: Palette, name: str, picked: bool, x: u64, y: u64, room: u64, back: terminal.Color) {
     let color = c.get(name)
     if room < 4 { return }

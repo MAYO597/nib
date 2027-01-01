@@ -48,7 +48,7 @@ Small decisions that are easy to trip over when you change the code.
 - On another disk than the trash, nib asks whether to delete for good. It does that only with files and
   empty folders. A deleted file that has unsaved changes stays open.
 - Completion offers words from the open files: first the nearest in this file, then those in others.
-- Code has no colours unless you turn them on, so that text stays the brightest thing on the screen.
+- Code has no colors unless you turn them on, so that text stays the brightest thing on the screen.
 - Saving by itself never asks anything, so it leaves out every file that would need a question: one without a
   name, one that is gone, and one that another program changed. It does not clean up either, since blanks at
   the end of a line may be halfway a sentence.
@@ -66,7 +66,7 @@ Small decisions that are easy to trip over when you change the code.
 - On the settings page only commands that leave the text alone work, since the text is out of sight.
 - A new shortcut may not take the keys of another command, or keys that nib needs itself: Delete,
   Alt with a number, and Alt+A, C, W and R in find.
-- The theme `system` follows the background colour the terminal reports, and is ink without a report.
+- The theme `system` follows the background color the terminal reports, and is ink without a report.
 - New files get normal permissions. An existing file is written in place when it has several hard
   links or its folder is read-only.
 - nib only opens regular files with text. What is not Unicode counts as Windows-1252, unless it has control

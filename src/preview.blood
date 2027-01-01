@@ -198,7 +198,9 @@ priv fn Page.add(mut p: Page, batch: md.Batch, mut inlines: md.Inlines, index: u
             let lines = std.text.from_utf8_lossy(text.slice(batch.text)).lines()
             for i in 0..lines.len() {
                 p.source = first + i
-                p.row([Piece { text: fitted(lines[i].replace("\t", "    "), p.room(), .Left, face.code), face }])
+                // The background of code goes on past its text on both sides.
+                let text = lines[i].replace("\t", "    ")
+                p.row([Piece { text: fitted(if face.code { " $text" } else { text }, p.room(), .Left, face.code), face }])
             }
             p.gap = true
         },
