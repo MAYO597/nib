@@ -32,7 +32,7 @@ pub fn key_of(code: u32) -> Key {
 /// A key press. `code` is what the key types or a `terminal.KEY_*` code.
 pub fn App.key(mut app: App, code: u32, mods: u8) needs { std.sys.Fs, Clipboard } {
     app.calm_down()
-    if app.asking.is_some() { return app.key_answer(code) }
+    if app.asking.is_some() && app.key_answer(code, mods) { return }
     let had_menu = app.menu.is_some()
     app.menu = .None
     if app.wants.is_none() { app.node = "" }
@@ -75,7 +75,7 @@ priv fn App.step_back(mut app: App) {
     } else if !app.file().others.is_empty() {
         app.buffers[app.current].single()
     } else if app.wants.is_some() {
-        app.close_prompt()
+        app.cancel_prompt()
     } else if !(app.find_rows is .Closed) {
         app.close_search()
     }
@@ -192,6 +192,7 @@ pub fn App.edit(mut app: App, change: (mut Buffer) -> ()) {
 
 /// Pasted text from the terminal itself.
 pub fn App.paste(mut app: App, text: str) needs { std.sys.Fs } {
+    let _ = app.put_off_restore()
     if app.asking.is_some() || app.settings.open { return }
     app.calm_down()
     app.menu = .None

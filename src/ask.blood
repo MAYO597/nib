@@ -39,6 +39,7 @@ pub fn App.question(app: App, asking: Asking) -> (str, Vec<Choice>) {
         ]),
         .Restore => ("restore unsaved changes to $name?", [
             Choice { label: "restore", key: "Y", answer: .Yes }, Choice { label: "discard", key: "N", answer: .No },
+            Choice { label: "later", key: "Esc", answer: .Cancel },
         ]),
     }
 }
@@ -59,17 +60,25 @@ pub fn App.try_quit(mut app: App) needs { std.sys.Fs } {
     app.done = true
 }
 
-pub fn App.key_answer(mut app: App, code: u32) needs { std.sys.Fs } {
-    let .Some(asked) = app.asking else { return }
+/// A key press while nib asks something. `false` when the key is still to be handled: unsaved text from
+/// an earlier nib can wait, so that question makes way for any key that is not an answer.
+pub fn App.key_answer(mut app: App, code: u32, mods: u8) -> bool needs { std.sys.Fs } {
+    let .Some(asked) = app.asking else { return false }
     let pressed = match key_of(code) {
-        .Text { text } => std.text.ascii_upper_str(text),
+        // Ctrl+N is no answer to a question that N would answer with discard.
+        .Text { text } if (mods & (terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SUPER)) == 0 => std.text.ascii_upper_str(text),
         .Escape => "Esc",
-        _ => return,
+        .Other => return true,
+        _ => "",
     }
     let (_, choices) = app.question(asked)
     for choice in choices {
-        if choice.key == pressed { return app.answer(choice.answer) }
+        if choice.key == pressed {
+            app.answer(choice.answer)
+            return true
+        }
     }
+    !app.put_off_restore()
 }
 
 pub fn App.answer(mut app: App, answer: Answer) needs { std.sys.Fs } {

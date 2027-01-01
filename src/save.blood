@@ -218,7 +218,12 @@ pub fn App.find_copies(mut app: App, index: u64) needs { std.sys.Fs } {
     app.ask_about_copies()
 }
 
-priv fn App.ask_about_copies(mut app: App) {
+/// Asks about the next copy. While the user is picking a file, nib only mentions it.
+pub fn App.ask_about_copies(mut app: App) {
+    if !app.found.is_empty() && app.picking_first() {
+        app.message = "Unsaved text from before: Esc shows it"
+        return
+    }
     while !app.found.is_empty() {
         for i in 0..app.buffers.len() {
             if app.buffers[i].path != app.found[0].path { continue }
@@ -230,7 +235,20 @@ priv fn App.ask_about_copies(mut app: App) {
     }
 }
 
+/// Stops asking about unsaved text for now. The copies stay, so nib asks again the next time. `false`
+/// when nib is not asking about that.
+pub fn App.put_off_restore(mut app: App) -> bool {
+    if app.asking != .Some(.Restore) { return false }
+    app.asking = .None
+    app.found.clear()
+    true
+}
+
 pub fn App.answer_restore(mut app: App, answer: Answer) needs { std.sys.Fs } {
+    if answer is .Cancel {
+        app.found.clear()
+        return
+    }
     let .Some(found) = (try app.found.remove(0)).ok() else { return }
     let safe = true
     if answer is .Yes {

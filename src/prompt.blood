@@ -99,6 +99,13 @@ pub fn App.close_prompt(mut app: App) {
     app.after = .Stay
 }
 
+/// Closes the prompt because the user wants nothing from it. When that leaves the empty text nib
+/// started with, nib asks about unsaved text that belongs there.
+pub fn App.cancel_prompt(mut app: App) {
+    app.close_prompt()
+    if app.file().is_unused() { app.ask_about_copies() }
+}
+
 pub fn App.prompt_select_all(mut app: App) {
     app.prompt.field.fresh = !app.prompt.field.text.is_empty()
 }

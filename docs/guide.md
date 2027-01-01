@@ -109,8 +109,9 @@ arrows to switch spaces; that can be turned off in its keyboard settings.
   saving asks whether to overwrite the file or reload it. Undo takes back a reload.
 - **The terminal closes or nib is killed:** nib keeps a copy of unsaved text, written about 0.3
   seconds after an edit (and a second later for each megabyte). Open the file again and nib asks
-  whether to restore it. Copies are in `~/.local/state/nib`, or `$XDG_STATE_HOME/nib`, where only you
-  can read them, or in `%LOCALAPPDATA%\nib` on Windows. Saving, discarding or undoing the changes removes the copy.
+  whether to restore it. Go on working and it asks again the next time. Copies are in
+  `~/.local/state/nib`, or `$XDG_STATE_HOME/nib`, where only you can read them, or in
+  `%LOCALAPPDATA%\nib` on Windows. Saving, discarding or undoing the changes removes the copy.
 
 ### Files only root may write
 

@@ -77,9 +77,7 @@ test "unsaved text comes back after nib was killed" {
         next.find_copies(0)
         let g = drawn(mut next)
         assert screen_row(g, 27).starts_with("  restore unsaved changes to a?")
-        assert screen_row(g, 27).ends_with("restore Y   discard N")
-        next.key(terminal.KEY_ESCAPE, 0)
-        assert next.asking.is_some()
+        assert screen_row(g, 27).ends_with("restore Y   discard N   later Esc")
         next.key('y', 0)
         assert next.buffers[0].text() == "xone\n"
         assert next.buffers[0].changed
@@ -113,6 +111,79 @@ test "copies go when the text is discarded" {
         assert next.done
         assert copies()? == 0
     }
+}
+
+test "the question about unsaved text makes way, and keeps the text" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = one_file("one\n")?
+        type_keys(mut app, "x")
+        app.copy_unsaved()
+        kill_nib()
+        for way in 0..5 {
+            let next = one_file("one\n")?
+            next.memory = .Some(Memory { folder: "/h/state/nib", pid: 8 })
+            next.find_copies(0)
+            assert next.asking == .Some(.Restore)
+            let _ = drawn(mut next)
+            match way {
+                0 => next.key(terminal.KEY_ESCAPE, 0),
+                1 => type_keys(mut next, "hi"),
+                2 => press_alt(mut next, ','),
+                3 => press_ctrl(mut next, 'n'),
+                _ => press(mut next, 40, 2),
+            }
+            assert next.asking.is_none()
+            // What the key or click is for happens as well.
+            assert next.buffers[0].text() == (if way == 1 { "hione\n" } else { "one\n" })
+            assert next.settings.open == (way == 2)
+            assert (next.wants == .Some(.New)) == (way == 3)
+            assert copies()? == 1
+        }
+    }
+}
+
+test "unsaved text without a name does not get in the way of picking a file" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let _ = labs()?
+        let old = nameless(7)
+        type_keys(mut old, "note")
+        old.copy_unsaved()
+        kill_nib()
+        let app = nameless(8)
+        app.run(.Open)
+        app.find_copies(0)
+        // The list is there and takes keys; the bottom bar mentions the text.
+        assert app.asking.is_none()
+        let g = drawn(mut app)
+        assert screen_row(g, 27).starts_with("  open › ~/labs/")
+        assert screen_row(g, 29).contains("Unsaved text from before: Esc shows it")
+        type_keys(mut app, "no")
+        assert app.prompt.field.text == "~/labs/no"
+        app.key(terminal.KEY_ESCAPE, 0)
+        assert app.asking == .Some(.Restore)
+        app.key('y', 0)
+        assert app.buffers[0].text() == "note"
+        // Picking a file leaves the text for the next time.
+        let other = nameless(9)
+        app.copy_unsaved()
+        drop_copy("/h/state/nib/.8.lock")
+        other.run(.Open)
+        other.find_copies(0)
+        type_keys(mut other, "not")
+        other.key(terminal.KEY_ENTER, 0)
+        assert other.buffers[0].name == "notes.md" && other.asking.is_none()
+        assert copies()? == 1
+    }
+}
+
+/// What plain `nib` starts with in `~/labs`, as process `pid`.
+priv fn nameless(pid: u64) -> App {
+    let app = App.new(Config.standard(), [Buffer.untitled("")], 106, 30)
+    app.memory = .Some(Memory { folder: "/h/state/nib", pid })
+    app.home = "/h"
+    app.here = "/h/labs"
+    app.root = "/h/labs"
+    app
 }
 
 test "save as" {
