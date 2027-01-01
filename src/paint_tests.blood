@@ -16,7 +16,7 @@ priv fn marked(mut p: Painter, line: str) -> str {
     out
 }
 
-test "fish matches the mockup" {
+test "fish" {
     let p = Painter.for_file("recon.fish", "")
     assert marked(mut p, "#!/usr/bin/env fish") == "~#!/usr/bin/env fish~"
     assert marked(mut p, "function recon --argument-names name ip") == "*function* recon ~--argument-names~ name ip"
@@ -49,7 +49,7 @@ test "markdown headings and finished to-dos" {
     assert marked(mut p, "# Title") == "*# Title*"
 }
 
-test "toml matches the mockup" {
+test "toml" {
     let p = Painter.for_file("config.toml", "")
     assert marked(mut p, "# ~/.config/nib/config.toml") == "~# ~/.config/nib/config.toml~"
     assert marked(mut p, "theme = \"ink\"        # ink, paper or system") == "theme = \"ink\"        ~# ink, paper or system~"

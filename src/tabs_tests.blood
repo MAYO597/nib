@@ -1,0 +1,254 @@
+namespace nib
+
+test "closing and quitting ask about unsaved changes" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        std.sys.Fs.make_dir_all("/h/labs")?
+        let app = three_files()
+        type_keys(mut app, "zz")
+        let _ = drawn(mut app)
+        press(mut app, 16, 0)
+        assert app.asking.is_some()
+        let g = drawn(mut app)
+        assert screen_row(g, 27).contains("save changes to recon.fish?")
+        assert screen_row(g, 27).ends_with("save Y   discard N   cancel Esc")
+        // Nothing else reacts while the question is open.
+        press(mut app, 5, 4)
+        type_keys(mut app, "q")
+        assert app.current == 0
+        app.key(terminal.KEY_ESCAPE, 0)
+        assert app.asking.is_none()
+        assert app.buffers.len() == 3
+        press_ctrl(mut app, 'q')
+        assert !app.done
+        app.key('y', 0)
+        assert app.done
+        assert std.sys.Fs.read_text("/h/labs/recon.fish")?.contains("zzstring match")
+    }
+}
+
+test "cancelling a quit keeps every file unsaved" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = three_files()
+        type_keys(mut app, "a")
+        app.show_tab(1)
+        type_keys(mut app, "b")
+        press_ctrl(mut app, 'q')
+        app.key('n', 0)
+        assert app.current == 1
+        assert !app.done
+        app.key(terminal.KEY_ESCAPE, 0)
+        press_ctrl(mut app, 'q')
+        assert app.current == 0
+        app.key('n', 0)
+        app.key('n', 0)
+        assert app.done
+    }
+}
+
+test "a discarded tab reopens from disk and the last file stays open" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        std.sys.Fs.make_dir_all("/h/labs")?
+        std.sys.write_text("/h/labs/notes.md", "on disk\n")?
+        let app = three_files()
+        app.show_tab(1)
+        type_keys(mut app, "x")
+        let _ = drawn(mut app)
+        press(mut app, 29, 0)
+        app.key('n', 0)
+        assert app.buffers.len() == 2
+        assert app.current == 0
+        let _ = drawn(mut app)
+        press(mut app, 5, 4)
+        assert app.buffers[app.current].text() == "on disk\n"
+        app.buffers.truncate(1)
+        app.show_tab(0)
+        let _ = drawn(mut app)
+        press(mut app, 15, 0)
+        assert app.message == "Last file stays open"
+    }
+}
+
+test "open a file from the list" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = labs()?
+        press_ctrl(mut app, 'o')
+        let g = drawn(mut app)
+        assert screen_row(g, 27).starts_with("  open › ~/labs/")
+        assert screen_row(g, 20).contains("┌─────")
+        // Folders first, and nothing hidden.
+        assert screen_row(g, 21).starts_with("       │ shots/ ")
+        assert screen_row(g, 22).starts_with("       │ a ")
+        assert screen_row(g, 23).starts_with("       │ notes.md ")
+        type_keys(mut app, "N")
+        app.key(terminal.KEY_TAB, 0)
+        assert app.prompt.field.text == "~/labs/notes"
+        app.key(terminal.KEY_DOWN, 0)
+        app.key(terminal.KEY_ENTER, 0)
+        assert app.wants.is_none()
+        assert app.buffers.len() == 2
+        assert app.buffers[1].name == "notes.md"
+        assert app.buffers[1].folder == "~/labs"
+        assert app.listed.len() == 2
+        // Into a folder with a click, and then the file in it.
+        press_ctrl(mut app, 'o')
+        let _ = drawn(mut app)
+        press(mut app, 12, 21)
+        assert app.prompt.field.text == "~/labs/shots/"
+        let _ = drawn(mut app)
+        press(mut app, 12, 24)
+        assert app.buffers[2].path == "/h/labs/shots/s.txt"
+        // A file that is open already gets its tab, and a line can follow the name.
+        press_ctrl(mut app, 'o')
+        press_ctrl(mut app, 'a')
+        type_keys(mut app, "notes.md:3")
+        app.key(terminal.KEY_ENTER, 0)
+        assert app.current == 1
+        assert app.buffers[1].position() == (3, 1)
+        press_ctrl(mut app, 'o')
+        type_keys(mut app, ".")
+        assert app.prompt.shown.len() == 1
+        assert app.prompt.shown[0].name == ".git"
+        app.paste("nothing/here")
+        app.key(terminal.KEY_ENTER, 0)
+        assert app.message == "here: its folder does not exist"
+        assert app.wants.is_some()
+    }
+}
+
+test "a new file, and the menu behind the plus" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = labs()?
+        let g = drawn(mut app)
+        assert screen_row(g, 0).starts_with("   a ×   +")
+        press(mut app, 9, 0)
+        let h = drawn(mut app)
+        assert screen_row(h, 3).contains("│ Open                 ^O │")
+        assert screen_row(h, 5).contains("│ Save as           alt+s │")
+        press(mut app, 15, 4)
+        assert app.wants == .Some(.New)
+        type_keys(mut app, "notes.md")
+        app.key(terminal.KEY_ENTER, 0)
+        assert app.message == "notes.md already exists"
+        app.key(terminal.KEY_BACKSPACE, 0)
+        app.key(terminal.KEY_ENTER, 0)
+        assert app.buffers[1].name == "notes.m"
+        assert app.message == "New file"
+        assert !std.sys.Fs.exists("/h/labs/notes.m")?
+        type_keys(mut app, "hi")
+        press_ctrl(mut app, 's')
+        assert std.sys.Fs.read_text("/h/labs/notes.m")? == "hi"
+    }
+}
+
+test "the cursor comes back to where it was" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = labs()?
+        assert app.open_path("/h/labs/notes.md", .None)
+        app.go_to(3, 1)
+        press_ctrl(mut app, 'q')
+        assert app.done
+        let next = labs()?
+        assert next.open_path("/h/labs/notes.md", .None)
+        assert next.buffers[1].position() == (3, 1)
+        // A line on the command line wins, and closing a tab remembers too.
+        next.go_to(2, 1)
+        close_second(mut next)
+        assert next.open_path("/h/labs/notes.md", .None)
+        assert next.buffers[1].position() == (2, 1)
+        close_second(mut next)
+        assert next.open_path("/h/labs/notes.md", .Some((1, 2)))
+        assert next.buffers[1].position() == (1, 2)
+        assert !std.sys.Fs.read_text("/h/state/nib/positions")?.contains("notes")
+    }
+}
+
+test "tabs by key and by dragging" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = three_files()
+        press_alt(mut app, '3')
+        assert app.current == 2
+        press_alt(mut app, '9')
+        assert app.current == 2
+        press_alt(mut app, terminal.KEY_RIGHT)
+        assert app.current == 0
+        press_alt(mut app, terminal.KEY_LEFT)
+        assert app.current == 2
+        let _ = drawn(mut app)
+        // `notes.md` past the wider `recon.fish`, which only moves once the pointer stays on it.
+        app.mouse(terminal.MOUSE_PRESS, 0, 20, 0)
+        app.mouse(terminal.MOUSE_DRAG, 0, 15, 0)
+        assert app.buffers[0].name == "recon.fish"
+        app.mouse(terminal.MOUSE_DRAG, 0, 9, 0)
+        assert app.buffers[1].name == "recon.fish"
+        assert app.current == 0
+        let g = drawn(mut app)
+        assert screen_row(g, 0).starts_with("   notes.md ×   recon.fish ×   config.toml ×")
+        app.mouse(terminal.MOUSE_DRAG, 0, 9, 0)
+        assert app.buffers[1].name == "recon.fish"
+        app.mouse(terminal.MOUSE_RELEASE, 0, 9, 0)
+        app.mouse(terminal.MOUSE_DRAG, 0, 25, 0)
+        assert app.buffers[1].name == "recon.fish"
+    }
+}
+
+test "two files side by side" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = three_files()
+        press_ctrl(mut app, '\\')
+        assert app.other == .Some(1)
+        let g = drawn(mut app)
+        let .Some(middle) = app.divider() else { return }
+        assert terminal.cell_text(g, middle, 1) == "┬"
+        assert terminal.cell_text(g, middle, 5) == "│"
+        assert screen_row(g, 2).contains("1  #!/usr/bin/env fish")
+        assert screen_row(g, 2).contains("│   1  # box1")
+        // A click on the other side goes there, and typing too.
+        press(mut app, middle + 8, 2)
+        assert app.current == 1 && app.other == .Some(0) && app.right
+        type_keys(mut app, "x")
+        assert app.buffers[1].text().starts_with("#x") || app.buffers[1].text().starts_with("x#")
+        app.key(terminal.KEY_F1 + 5, 0)
+        assert app.current == 0 && !app.right
+        // A tab that is on the other side only moves the cursor there; another one opens on this side.
+        press_alt(mut app, '2')
+        assert app.current == 1 && app.right
+        press_alt(mut app, '3')
+        assert app.current == 2 && app.other == .Some(0) && app.right
+        press_ctrl(mut app, '\\')
+        assert app.other.is_none() && app.current == 2
+        press_ctrl(mut app, '\\')
+        app.resize(50, 20)
+        assert app.divider().is_none()
+        app.resize(106, 30)
+        // Closing a file on either side goes back to one.
+        let _ = drawn(mut app)
+        for z in app.zones.clone() { if z.action == (Action.CloseTab { index: 0 }) { press(mut app, z.x, z.y) } }
+        assert app.buffers.len() == 2
+        assert app.other.is_none() && app.buffers[app.current].name == "config.toml"
+    }
+}
+
+test "nib without a file asks which one" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let _ = labs()?
+        let app = App.new(Config.standard(), [Buffer.untitled("")], 106, 30)
+        app.memory = .Some(Memory { folder: "/h/state/nib", pid: 7 })
+        app.home = "/h"
+        app.here = "/h/labs"
+        app.root = "/h/labs"
+        app.run(.Open)
+        let g = drawn(mut app)
+        assert screen_row(g, 27).starts_with("  open › ~/labs/")
+        assert screen_row(g, 21).contains("│ shots/")
+        assert screen_row(g, 23).contains("│ notes.md ")
+        type_keys(mut app, "s")
+        app.key(terminal.KEY_ENTER, 0)
+        assert app.prompt.field.text == "~/labs/shots/"
+        press_ctrl(mut app, 'a')
+        type_keys(mut app, "not")
+        app.key(terminal.KEY_ENTER, 0)
+        assert app.buffers.len() == 1
+        assert app.buffers[0].name == "notes.md"
+        assert app.listed.len() == 1
+    }
+}

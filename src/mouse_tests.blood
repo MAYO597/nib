@@ -1,0 +1,81 @@
+namespace nib
+
+test "clicks, drags and the wheel" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = three_files()
+        let _ = drawn(mut app)
+        app.mouse(terminal.MOUSE_PRESS, 0, 27, 5)
+        app.mouse(terminal.MOUSE_DRAG, 0, 35, 5)
+        app.mouse(terminal.MOUSE_RELEASE, 0, 35, 5)
+        assert app.buffers[0].selected() == "function"
+        app.mouse(terminal.MOUSE_DRAG, 0, 40, 5)
+        assert app.buffers[0].selected() == "function"
+        app.mouse(terminal.MOUSE_SCROLL_DOWN, 0, 40, 5)
+        assert app.buffers[0].top.line == 3
+        // The last segment goes to the end, the first to the start.
+        press(mut app, 103, 17)
+        assert app.buffers[0].top.line == 9
+        press(mut app, 103, 2)
+        assert app.buffers[0].top.line == 0
+        press(mut app, 5, 4)
+        assert app.current == 1
+        press(mut app, 3, 0)
+        assert app.current == 0
+        press(mut app, 41, 29)
+        assert app.theme == .Ink
+        press(mut app, 44, 29)
+        assert app.theme == .Paper
+        press(mut app, 32, 29)
+        assert !app.panel
+        let g = drawn(mut app)
+        assert screen_row(g, 2).starts_with("   1  #!/usr/bin/env fish")
+    }
+}
+
+test "double click selects a word, triple click a line, and dragging adds more" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = one_file("one two-three\nfour five\n")?
+        let x = app.places().text_x
+        press(mut app, x + 5, 2)
+        app.now += 100_000_000
+        press(mut app, x + 5, 2)
+        assert app.buffers[0].selected() == "two"
+        app.now += 100_000_000
+        press(mut app, x + 5, 2)
+        assert app.buffers[0].selected() == "one two-three\n"
+        app.now += 100_000_000
+        press(mut app, x + 5, 2)
+        assert !app.buffers[0].has_selection()
+        // Too slow, or somewhere else, is a new click.
+        app.now += 500_000_000
+        press(mut app, x + 5, 2)
+        press(mut app, x + 6, 2)
+        assert !app.buffers[0].has_selection()
+        app.mouse(terminal.MOUSE_PRESS, 0, x + 6, 2)
+        assert app.buffers[0].selected() == "two"
+        app.mouse(terminal.MOUSE_DRAG, 0, x + 1, 3)
+        assert app.buffers[0].selected() == "two-three\nfour"
+        app.mouse(terminal.MOUSE_DRAG, 0, x + 1, 2)
+        assert app.buffers[0].selected() == "one two"
+        app.mouse(terminal.MOUSE_RELEASE, 0, x + 1, 2)
+    }
+}
+
+test "dragging selected text" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = one_file("one two three\n")?
+        let x = app.places().text_x
+        app.buffers[0].select(4, 8)
+        app.mouse(terminal.MOUSE_PRESS, 0, x + 5, 2)
+        assert app.buffers[0].selected() == "two "
+        app.mouse(terminal.MOUSE_DRAG, 0, x, 2)
+        assert style_at(drawn(mut app), x, 2).bg == app.theme.palette().amber
+        app.mouse(terminal.MOUSE_RELEASE, 0, x, 2)
+        assert app.buffers[0].text() == "two one three\n"
+        assert app.buffers[0].selected() == "two "
+        // Only a click puts the cursor there.
+        app.now += 1_000_000_000
+        press(mut app, x + 1, 2)
+        assert app.buffers[0].selection() == (1, 1)
+    }
+}

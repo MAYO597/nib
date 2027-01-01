@@ -1,0 +1,244 @@
+/// Saving, files that other programs change, and copies of unsaved text.
+namespace nib
+
+/// A copy of unsaved text to ask about.
+priv struct Found { path: str, leftover: Leftover }
+
+/// How long after an edit its copy is written, and how much longer for each megabyte of text.
+priv const COPY_WAIT: u64 = 300_000_000
+priv const COPY_WAIT_MEGABYTE: u64 = 1_000_000_000
+
+// Saving
+
+pub fn App.run_save(mut app: App) needs { std.sys.Fs } {
+    app.close_prompt()
+    let _ = app.save(.Stay)
+}
+
+/// Saves the current file, unless another program changed it: then nib asks first, and goes on
+/// with `then` after the answer. `true` when the file is saved.
+pub fn App.save(mut app: App, then: Then) -> bool needs { std.sys.Fs } {
+    let b = app.current
+    if app.buffers[b].path.is_empty() {
+        app.ask_name(then)
+        return false
+    }
+    match open_file(app.buffers[b].path) {
+        .Text { text } => if !app.buffers[b].was_saved_as(text) && app.buffers[b].text() != text {
+            if !app.buffers[b].changed {
+                app.take_over(b, text)
+                return true
+            }
+            app.asking = .Some(.Overwrite { then })
+            return false
+        },
+        // What is there now is not what nib opened.
+        .Refused { why } if why == NOT_TEXT => {
+            app.asking = .Some(.Overwrite { then })
+            return false
+        },
+        .New | .Refused { .. } => {},
+    }
+    app.write_file(then)
+}
+
+/// Where the current file is being saved: its own path, or the new one of `save as`.
+pub fn App.target(app: App) -> str {
+    if app.save_to.is_empty() { app.file().path.clone() } else { app.save_to.clone() }
+}
+
+/// Writes the current file. `true` when that worked; when only root may do it, nib asks first.
+pub fn App.write_file(mut app: App, then: Then) -> bool needs { std.sys.Fs } {
+    if app.config.clean_on_save {
+        let name = name_of(app.target())
+        app.buffers[app.current].clean(keeps_blanks(name))
+        app.follow_cursor()
+    }
+    try {
+        save_file(app.target(), app.file().text().to_owned())?
+        app.wrote()
+        true
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if kind is .Denied | .NotPermitted && !is_root() && app.memory.is_some() && !std.os.windows() {
+                app.asking = .Some(.Sudo { then })
+            } else {
+                app.message = "Not saved: ${kind.message()}"
+                app.save_to = ""
+            }
+            false
+        },
+    }
+}
+
+/// The current file is now on disk, perhaps under a new path.
+priv fn App.wrote(mut app: App) needs { std.sys.Fs } {
+    let b = app.current
+    if !app.save_to.is_empty() {
+        app.forget_copy(b)
+        let path = std.mem.take(mut app.save_to)
+        let (name, folder) = app.name_and_folder(path)
+        app.buffers[b].rename(path, name, folder)
+        app.list(b)
+    }
+    app.buffers[b].mark_saved()
+    app.buffers[b].base_known = false
+    app.message = "Saved"
+    app.grow_tree()
+}
+
+/// Gets ready to save the current file with sudo. What sudo copies into place is nib's own copy of
+/// the text, which stays until that worked.
+pub fn App.start_sudo(mut app: App, then: Then) needs { std.sys.Fs } {
+    if app.keep_copy(app.current) {
+        app.sudo = .Some(then)
+    } else {
+        app.message = "Not saved: no copy for sudo to use"
+        app.finish(false, then)
+    }
+}
+
+/// After sudo ran. `problem` is empty when the file was saved.
+pub fn App.end_sudo(mut app: App, problem: str) needs { std.sys.Fs } {
+    let .Some(then) = app.sudo else { return }
+    app.sudo = .None
+    if problem.is_empty() { app.wrote() } else { app.message = "Not saved: $problem" }
+    app.finish(problem.is_empty(), then)
+}
+
+// Files changed by other programs
+
+/// Shows `text`, which another program wrote, in tab `index`.
+priv fn App.take_over(mut app: App, index: u64, text: str) {
+    app.buffers[index].reload(text)
+    app.message = "Reloaded ${app.buffers[index].name}"
+}
+
+/// Looks whether other programs changed the open files. nib shows the new text, unless there are
+/// unsaved changes: then it only says so, and asks before it saves.
+pub fn App.check_disk(mut app: App) needs { std.sys.Fs } {
+    if app.asking.is_some() { return }
+    app.grow_tree()
+    for i in 0..app.buffers.len() {
+        if app.buffers[i].path.is_empty() { continue }
+        app.buffers[i].base_known = false
+        let .Text { text } = open_file(app.buffers[i].path) else { continue }
+        if app.buffers[i].was_saved_as(text) {
+            app.buffers[i].stale = false
+        } else if app.buffers[i].changed {
+            app.buffers[i].stale = true
+        } else {
+            app.take_over(i, text)
+        }
+    }
+    app.follow_cursor()
+}
+
+/// Throws away the unsaved changes for what is on disk now. Undo brings them back.
+pub fn App.reload(mut app: App) needs { std.sys.Fs } {
+    match open_file(app.file().path) {
+        .Text { text } => app.take_over(app.current, text),
+        .New => app.message = "Not reloaded: the file is gone",
+        .Refused { why } => app.message = "Not reloaded: $why",
+    }
+    app.follow_cursor()
+}
+
+// Copies of unsaved text
+
+/// Keeps the copies of unsaved text up to date, and returns when it wants to be called again: a
+/// time like `now`, or 0 for not before the next event.
+pub fn App.tend_copies(mut app: App) -> u64 needs { std.sys.Fs } {
+    let due = false
+    let size: u64 = 0
+    for i in 0..app.buffers.len() {
+        if !app.buffers[i].changed {
+            app.forget_copy(i)
+        } else if app.buffers[i].copied != .Some(app.buffers[i].revision()) {
+            due = true
+            size += app.buffers[i].len()
+        }
+    }
+    if !due || app.memory.is_none() {
+        app.copy_due = 0
+        return 0
+    }
+    // Large files are copied less often, so that typing stays smooth.
+    if app.copy_due == 0 { app.copy_due = app.now + COPY_WAIT + size / 1_000_000 * COPY_WAIT_MEGABYTE }
+    if app.now < app.copy_due { return app.copy_due }
+    app.copy_due = 0
+    app.copy_unsaved()
+    0
+}
+
+/// Copies all unsaved text that changed since its last copy.
+pub fn App.copy_unsaved(mut app: App) needs { std.sys.Fs } {
+    for i in 0..app.buffers.len() {
+        if app.buffers[i].changed && app.buffers[i].copied != .Some(app.buffers[i].revision()) {
+            let _ = app.keep_copy(i)
+        }
+    }
+}
+
+/// `false` when the copy could not be written, which nib says once.
+pub fn App.keep_copy(mut app: App, index: u64) -> bool needs { std.sys.Fs } {
+    let .Some(r) = app.memory else { return false }
+    if app.held.is_none() { app.held = r.hold() }
+    let kept = try {
+        r.keep_copy(app.buffers[index].path, app.buffers[index].text().to_owned())?
+        true
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            if !app.copy_failed { app.message = "No copy of unsaved text: ${kind.message()}" }
+            app.copy_failed = true
+            false
+        },
+    }
+    if kept { app.buffers[index].copied = .Some(app.buffers[index].revision()) }
+    kept
+}
+
+pub fn App.forget_copy(mut app: App, index: u64) needs { std.sys.Fs } {
+    if app.buffers[index].copied.is_none() { return }
+    if app.memory is .Some(r) { r.forget_copy(app.buffers[index].path) }
+    app.buffers[index].copied = .None
+}
+
+/// Looks for copies of tab `index` that a nib which was stopped left behind, and asks about them.
+pub fn App.find_copies(mut app: App, index: u64) needs { std.sys.Fs } {
+    let .Some(r) = app.memory else { return }
+    let path = app.buffers[index].path.clone()
+    for leftover in r.leftovers(path) {
+        if app.buffers[index].was_saved_as(leftover.text) {
+            drop_copy(leftover.copy)
+        } else {
+            app.found.push(Found { path: path.clone(), leftover: leftover.clone() })
+        }
+    }
+    app.ask_about_copies()
+}
+
+priv fn App.ask_about_copies(mut app: App) {
+    while !app.found.is_empty() {
+        for i in 0..app.buffers.len() {
+            if app.buffers[i].path != app.found[0].path { continue }
+            app.show_tab(i)
+            app.asking = .Some(.Restore)
+            return
+        }
+        let _ = try app.found.remove(0)
+    }
+}
+
+pub fn App.answer_restore(mut app: App, answer: Answer) needs { std.sys.Fs } {
+    let .Some(found) = (try app.found.remove(0)).ok() else { return }
+    let safe = true
+    if answer is .Yes {
+        app.buffers[app.current].become(found.leftover.text)
+        // The old copy only goes when there is a new one.
+        safe = !app.file().changed || app.keep_copy(app.current)
+        app.follow_cursor()
+    }
+    if safe { drop_copy(found.leftover.copy) }
+    app.ask_about_copies()
+}

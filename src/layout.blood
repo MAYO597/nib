@@ -1,0 +1,202 @@
+/// Where the characters of a file are on the screen, and how it scrolls.
+namespace nib
+
+/// The space text is laid out in. `wrap` breaks long lines at the edge instead of scrolling.
+@derive(Copy, Eq)
+pub struct Frame { pub width: u64, pub height: u64, pub tab: u64 = 4, pub wrap: bool = false }
+
+/// One character as drawn: bytes `start..end`, on screen row `row` of its line, at column `col`.
+@derive(Copy)
+pub struct Glyph { pub start: u64, pub end: u64, pub row: u64, pub col: u64, pub width: u64, pub shape: Shape }
+
+/// A control character is drawn as a dot, so a file cannot send commands to the terminal.
+@derive(Copy, Eq, Show)
+pub enum Shape { Text, Tab, Dot }
+
+/// A screen row: row `sub` of line `line`. Without wrap every line has one row, `0`.
+@derive(Copy, Eq, Show)
+pub struct Row { pub line: u64, pub sub: u64 }
+
+/// Lays out `line` in `frame`: its characters in order, and how many screen rows they take.
+pub fn Buffer.layout(b: Buffer, line: u64, frame: Frame, mut out: Vec<Glyph>) -> u64 {
+    out.clear()
+    let text = b.doc.text()
+    let at = b.starts[line]
+    let end = b.line_end(line)
+    // Wrapped rows leave the last column free for the cursor.
+    let limit = if frame.wrap { std.num.max<u64>(frame.width, 2) - 1 } else { std.u64.MAX }
+    let row: u64 = 0
+    let col: u64 = 0
+    // The first character of this row, and of the word at hand.
+    let row_start: u64 = 0
+    let word: u64 = 0
+    while at < end {
+        let next = std.num.min<u64>(std.text.next_grapheme(text, at), end)
+        let shape = shape_of(text, at, next)
+        let width: u64 = match shape {
+            .Tab => frame.tab - col % frame.tab,
+            .Dot => 1,
+            .Text => std.num.max<u64>(std.text.str_width_range(text, at, next), 1),
+        }
+        let full = col > 0 && width > limit - std.num.min<u64>(col, limit)
+        let blank = is_blank(text.byte(at))
+        // One space may stand in the last column, so that the next row starts with a word.
+        if full && !(blank && shape is .Text && col == limit && next < end) {
+            row += 1
+            if !blank && word > row_start && word < out.len() {
+                // The word goes along to the next row.
+                let shift = out[word].col
+                for i in word..out.len() {
+                    out[i].row = row
+                    out[i].col -= shift
+                }
+                col -= shift
+                row_start = word
+            } else {
+                col = 0
+                row_start = out.len()
+                if shape is .Tab { width = frame.tab }
+            }
+            word = row_start
+        }
+        out.push(Glyph { start: at, end: next, row, col, width, shape })
+        col += width
+        at = next
+        if blank { word = out.len() }
+    }
+    row + 1
+}
+
+priv fn shape_of(text: str, start: u64, end: u64) -> Shape {
+    let first = text.byte(start)
+    if first == '\t' { return .Tab }
+    if end == start + 1 { return if first < 32 || first == 127 { .Dot } else { .Text } }
+    let at = start
+    while at < end {
+        let c = std.text.decode_char(text, at)
+        if std.text.is_term_hazard(c.c) { return .Dot }
+        at += c.len
+    }
+    if std.text.str_width_range(text, start, end) == 0 { .Dot } else { .Text }
+}
+
+/// The screen row and column of byte `at`.
+pub fn Buffer.place_of(b: Buffer, at: u64, frame: Frame) -> (Row, u64) {
+    let line = b.line_of(at)
+    let glyphs: Vec<Glyph> = []
+    let _ = b.layout(line, frame, mut glyphs)
+    let row = Row { line, sub: 0 }
+    let col: u64 = 0
+    for g in glyphs {
+        row.sub = g.row
+        if g.end > at { return (row, g.col) }
+        col = g.col + g.width
+    }
+    (row, col)
+}
+
+/// The byte drawn at column `col` of `row`, or the row's end when nothing is.
+pub fn Buffer.byte_at(b: Buffer, row: Row, col: u64, frame: Frame) -> u64 {
+    let glyphs: Vec<Glyph> = []
+    let rows = b.layout(row.line, frame, mut glyphs)
+    let last = b.starts[row.line]
+    for g in glyphs {
+        if g.row < row.sub { continue }
+        if g.row > row.sub { break }
+        if col < g.col + g.width { return g.start }
+        last = g.start
+    }
+    if row.sub + 1 >= rows { b.line_end(row.line) } else { last }
+}
+
+priv fn Buffer.rows_in(b: Buffer, line: u64, frame: Frame) -> u64 {
+    if !frame.wrap { return 1 }
+    let glyphs: Vec<Glyph> = []
+    b.layout(line, frame, mut glyphs)
+}
+
+pub fn Buffer.row_down(b: Buffer, row: Row, count: u64, frame: Frame) -> Row {
+    let last = b.starts.len() - 1
+    if !frame.wrap { return Row { line: std.num.min<u64>(row.line + count, last), sub: 0 } }
+    let at = row
+    for _ in 0..count {
+        if at.sub + 1 < b.rows_in(at.line, frame) {
+            at.sub += 1
+        } else if at.line < last {
+            at = Row { line: at.line + 1, sub: 0 }
+        } else {
+            break
+        }
+    }
+    at
+}
+
+pub fn Buffer.row_up(b: Buffer, row: Row, count: u64, frame: Frame) -> Row {
+    if !frame.wrap { return Row { line: row.line - std.num.min<u64>(count, row.line), sub: 0 } }
+    let at = row
+    for _ in 0..count {
+        if at.sub > 0 {
+            at.sub -= 1
+        } else if at.line > 0 {
+            at = Row { line: at.line - 1, sub: b.rows_in(at.line - 1, frame) - 1 }
+        } else {
+            break
+        }
+    }
+    at
+}
+
+// Scrolling
+
+/// The furthest the view scrolls: the last line at the bottom.
+pub fn Buffer.last_top(b: Buffer, frame: Frame) -> Row {
+    let last = b.starts.len() - 1
+    b.row_up(Row { line: last, sub: b.rows_in(last, frame) - 1 }, std.num.max<u64>(frame.height, 1) - 1, frame)
+}
+
+pub fn Buffer.scroll(mut b: Buffer, down: bool, count: u64, frame: Frame) {
+    b.top = if down { b.row_down(b.top, count, frame) } else { b.row_up(b.top, count, frame) }
+    b.keep_in_range(frame)
+}
+
+/// Brings the scroll position back in range after the text or the window changed.
+pub fn Buffer.keep_in_range(mut b: Buffer, frame: Frame) {
+    let last = b.last_top(frame)
+    if b.top.line >= b.starts.len() || last.is_before(b.top) { b.top = last }
+    if b.top.sub >= b.rows_in(b.top.line, frame) { b.top.sub = 0 }
+    if frame.wrap { b.left = 0 }
+}
+
+pub fn Row.is_before(a: Row, b: Row) -> bool { a.line < b.line || (a.line == b.line && a.sub < b.sub) }
+
+/// Scrolls just enough to show bytes `from..to`, which are on one line.
+pub fn Buffer.reveal(mut b: Buffer, from: u64, to: u64, frame: Frame) {
+    let (row, col) = b.place_of(from, frame)
+    let highest = b.row_up(row, std.num.max<u64>(frame.height, 1) - 1, frame)
+    if row.is_before(b.top) { b.top = row }
+    if b.top.is_before(highest) { b.top = highest }
+    if frame.wrap { return }
+    let (_, end) = b.place_of(to, frame)
+    let edge = std.num.max<u64>(end, col + 1)
+    if edge > b.left + frame.width { b.left = edge - std.num.min<u64>(frame.width, edge) }
+    if col < b.left { b.left = col }
+}
+
+/// Scrolls so that byte `at` is on the ninth row, as far as the text allows. When it is already
+/// in sight nothing moves.
+pub fn Buffer.bring_up(mut b: Buffer, at: u64, frame: Frame) {
+    let (row, _) = b.place_of(at, frame)
+    let bottom = b.row_down(b.top, std.num.max<u64>(frame.height, 1) - 1, frame)
+    if !row.is_before(b.top) && !bottom.is_before(row) { return }
+    b.top = b.row_up(row, 8, frame)
+    b.keep_in_range(frame)
+}
+
+/// Scrolls so that the view ends at part `part` of `parts` equal parts of the file.
+pub fn Buffer.jump(mut b: Buffer, part: u64, parts: u64, frame: Frame) {
+    let total = b.starts.len()
+    let bottom = std.num.max<u64>((part * total + parts - 1) / parts, 1) - 1
+    let end = Row { line: bottom, sub: b.rows_in(bottom, frame) - 1 }
+    b.top = b.row_up(end, std.num.max<u64>(frame.height, 1) - 1, frame)
+    b.keep_in_range(frame)
+}

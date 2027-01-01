@@ -2,22 +2,6 @@
 /// Every position is a byte offset into the text, on a character boundary.
 namespace nib
 
-/// The space text is laid out in. `wrap` breaks long lines at the edge instead of scrolling.
-@derive(Copy, Eq)
-pub struct Frame { pub width: u64, pub height: u64, pub tab: u64 = 4, pub wrap: bool = false }
-
-/// One character as drawn: bytes `start..end`, on screen row `row` of its line, at column `col`.
-@derive(Copy)
-pub struct Glyph { pub start: u64, pub end: u64, pub row: u64, pub col: u64, pub width: u64, pub shape: Shape }
-
-/// A control character is drawn as a dot, so a file cannot send commands to the terminal.
-@derive(Copy, Eq, Show)
-pub enum Shape { Text, Tab, Dot }
-
-/// A screen row: row `sub` of line `line`. Without wrap every line has one row, `0`.
-@derive(Copy, Eq, Show)
-pub struct Row { pub line: u64, pub sub: u64 }
-
 /// What the last edit was, so a run of typing or of erasing is undone in one go.
 @derive(Copy, Eq)
 pub enum Run { None, Typing, Erasing }
@@ -100,6 +84,11 @@ pub fn Buffer.line_end(b: Buffer, line: u64) -> u64 {
     if line + 1 >= b.starts.len() { return b.doc.len() }
     let end = b.starts[line + 1] - 1
     if end > b.starts[line] && b.doc.text().byte(end - 1) == '\r' { end - 1 } else { end }
+}
+
+/// Where `line` ends, after its line break.
+priv fn Buffer.line_stop(b: Buffer, line: u64) -> u64 {
+    if line + 1 < b.starts.len() { b.starts[line + 1] } else { b.doc.len() }
 }
 
 pub fn Buffer.line_text(b: Buffer, line: u64) -> str {
@@ -212,7 +201,7 @@ pub fn Buffer.replace(mut b: Buffer, from: u64, to: u64, text: str, run: Run) {
 }
 
 /// After the text changed from `line` on.
-priv fn Buffer.settle(mut b: Buffer, line: u64) {
+pub fn Buffer.settle(mut b: Buffer, line: u64) {
     b.index_from(line)
     b.changed = b.doc.text() != b.saved
 }
@@ -243,7 +232,7 @@ pub fn Buffer.new_line(mut b: Buffer) {
     b.replace(at, to, text, .Typing)
 }
 
-priv fn is_blank(byte: u8) -> bool { byte == ' ' || byte == '\t' }
+pub fn is_blank(byte: u8) -> bool { byte == ' ' || byte == '\t' }
 
 priv fn Buffer.uses_tabs(b: Buffer) -> bool {
     let text = b.doc.text()
@@ -349,11 +338,23 @@ pub fn Buffer.toggle_comment(mut b: Buffer, open: str, close: str) {
 /// One change of several: `cut` bytes at `at` make way for `text`.
 pub struct Patch { pub at: u64, pub cut: u64, pub text: str }
 
+/// Where byte `at` goes when `patches` are made. What was cut away goes to the start of its patch.
+priv fn moved_by(at: u64, patches: Vec<Patch>) -> u64 {
+    let moved = at
+    for p in patches {
+        if at >= p.at + p.cut && at > p.at {
+            moved = moved + p.text.len() - p.cut
+        } else if at > p.at {
+            moved -= at - p.at
+        }
+    }
+    moved
+}
+
 /// Makes all `patches`, which are in order, as one undo step. The selection stays on its text.
 pub fn Buffer.rewrite(mut b: Buffer, patches: Vec<Patch>) {
     if patches.is_empty() { return }
-    let (anchor, caret) = (b.anchor, b.caret)
-    let (new_anchor, new_caret) = (anchor, caret)
+    let (anchor, caret) = (moved_by(b.anchor, patches), moved_by(b.caret, patches))
     let from = patches[0].at
     let at = from
     let out = ""
@@ -361,11 +362,9 @@ pub fn Buffer.rewrite(mut b: Buffer, patches: Vec<Patch>) {
         out.push(b.doc.text()[at..p.at])
         out.push(p.text)
         at = p.at + p.cut
-        if anchor > p.at { new_anchor = new_anchor + p.text.len() - std.num.min<u64>(p.cut, anchor - p.at) }
-        if caret > p.at { new_caret = new_caret + p.text.len() - std.num.min<u64>(p.cut, caret - p.at) }
     }
     b.replace(from, at, out, .None)
-    b.select(new_anchor, new_caret)
+    b.select(anchor, caret)
 }
 
 /// Swaps the lines the selection touches with the line above or below them.
@@ -411,34 +410,17 @@ pub fn Buffer.become(mut b: Buffer, text: str) {
     while same < most - from && old.byte(old.len() - 1 - same) == text.byte(text.len() - 1 - same) { same += 1 }
     while !old.is_char_boundary(old.len() - same) || !text.is_char_boundary(text.len() - same) { same -= 1 }
     let to = old.len() - same
-    let caret = b.caret
-    b.replace(from, to, text[from..text.len() - same].clone(), .None)
-    let at = if caret <= from { caret } else if caret >= to { text.len() - (old.len() - caret) } else { from }
-    b.move_to(at, false)
+    b.rewrite([Patch { at: from, cut: to - from, text: text[from..text.len() - same].clone() }])
+    b.move_to(b.caret, false)
 }
 
 /// Replaces each of `hits` with the text at the same place in `texts`, as one undo step. The cursor
 /// stays with the text around it.
 pub fn Buffer.replace_all(mut b: Buffer, hits: Vec<Hit>, texts: Vec<str>) {
-    if hits.is_empty() { return }
-    let caret = b.caret
-    let moved = caret
-    let end = hits[hits.len() - 1].to
-    let at = hits[0].from
-    let out = ""
-    for i in 0..hits.len() {
-        let hit = hits[i]
-        out.push(b.doc.text()[at..hit.from])
-        if caret >= hit.to {
-            moved = moved + texts[i].len() - (hit.to - hit.from)
-        } else if caret > hit.from {
-            moved = moved - (caret - hit.from)
-        }
-        out.push(texts[i])
-        at = hit.to
-    }
-    b.replace(hits[0].from, end, out, .None)
-    b.move_to(moved, false)
+    let patches: Vec<Patch> = []
+    for i in 0..hits.len() { patches.push(Patch { at: hits[i].from, cut: hits[i].to - hits[i].from, text: texts[i].clone() }) }
+    b.rewrite(patches)
+    b.move_to(b.caret, false)
 }
 
 /// Pastes `text` as one edit, with this file's line breaks.
@@ -492,9 +474,7 @@ pub fn Buffer.erase_word_forward(mut b: Buffer) {
 /// The bytes of the lines the selection touches, with the last line break.
 priv fn Buffer.whole_lines(b: Buffer) -> (u64, u64) {
     let (from, to) = b.selection()
-    let last = b.line_of(to)
-    let end = if last + 1 < b.starts.len() { b.starts[last + 1] } else { b.doc.len() }
-    (b.starts[b.line_of(from)], end)
+    (b.starts[b.line_of(from)], b.line_stop(b.line_of(to)))
 }
 
 /// What Cut and Copy take: the selection, or the whole line when nothing is selected. Of several
@@ -602,137 +582,6 @@ pub fn Buffer.reload(mut b: Buffer, text: str) {
     b.mark_saved()
 }
 
-// Layout
-
-/// Lays out `line` in `frame`: its characters in order, and how many screen rows they take.
-pub fn Buffer.layout(b: Buffer, line: u64, frame: Frame, mut out: Vec<Glyph>) -> u64 {
-    out.clear()
-    let text = b.doc.text()
-    let at = b.starts[line]
-    let end = b.line_end(line)
-    // Wrapped rows leave the last column free for the cursor.
-    let limit = if frame.wrap { std.num.max<u64>(frame.width, 2) - 1 } else { std.u64.MAX }
-    let row: u64 = 0
-    let col: u64 = 0
-    // The first character of this row, and of the word at hand.
-    let row_start: u64 = 0
-    let word: u64 = 0
-    while at < end {
-        let next = std.num.min<u64>(std.text.next_grapheme(text, at), end)
-        let shape = shape_of(text, at, next)
-        let width: u64 = match shape {
-            .Tab => frame.tab - col % frame.tab,
-            .Dot => 1,
-            .Text => std.num.max<u64>(std.text.str_width_range(text, at, next), 1),
-        }
-        let full = col > 0 && width > limit - std.num.min<u64>(col, limit)
-        let blank = is_blank(text.byte(at))
-        // One space may stand in the last column, so that the next row starts with a word.
-        if full && !(blank && shape is .Text && col == limit && next < end) {
-            row += 1
-            if !blank && word > row_start && word < out.len() {
-                // The word goes along to the next row.
-                let shift = out[word].col
-                for i in word..out.len() {
-                    out[i].row = row
-                    out[i].col -= shift
-                }
-                col -= shift
-                row_start = word
-            } else {
-                col = 0
-                row_start = out.len()
-                if shape is .Tab { width = frame.tab }
-            }
-            word = row_start
-        }
-        out.push(Glyph { start: at, end: next, row, col, width, shape })
-        col += width
-        at = next
-        if blank { word = out.len() }
-    }
-    row + 1
-}
-
-priv fn shape_of(text: str, start: u64, end: u64) -> Shape {
-    let first = text.byte(start)
-    if first == '\t' { return .Tab }
-    if end == start + 1 { return if first < 32 || first == 127 { .Dot } else { .Text } }
-    let at = start
-    while at < end {
-        let c = std.text.decode_char(text, at)
-        if std.text.is_term_hazard(c.c) { return .Dot }
-        at += c.len
-    }
-    if std.text.str_width_range(text, start, end) == 0 { .Dot } else { .Text }
-}
-
-/// The screen row and column of byte `at`.
-pub fn Buffer.place_of(b: Buffer, at: u64, frame: Frame) -> (Row, u64) {
-    let line = b.line_of(at)
-    let glyphs: Vec<Glyph> = []
-    let _ = b.layout(line, frame, mut glyphs)
-    let row = Row { line, sub: 0 }
-    let col: u64 = 0
-    for g in glyphs {
-        row.sub = g.row
-        if g.end > at { return (row, g.col) }
-        col = g.col + g.width
-    }
-    (row, col)
-}
-
-/// The byte drawn at column `col` of `row`, or the row's end when nothing is.
-pub fn Buffer.byte_at(b: Buffer, row: Row, col: u64, frame: Frame) -> u64 {
-    let glyphs: Vec<Glyph> = []
-    let rows = b.layout(row.line, frame, mut glyphs)
-    let last = b.starts[row.line]
-    for g in glyphs {
-        if g.row < row.sub { continue }
-        if g.row > row.sub { break }
-        if col < g.col + g.width { return g.start }
-        last = g.start
-    }
-    if row.sub + 1 >= rows { b.line_end(row.line) } else { last }
-}
-
-priv fn Buffer.rows_in(b: Buffer, line: u64, frame: Frame) -> u64 {
-    if !frame.wrap { return 1 }
-    let glyphs: Vec<Glyph> = []
-    b.layout(line, frame, mut glyphs)
-}
-
-pub fn Buffer.row_down(b: Buffer, row: Row, count: u64, frame: Frame) -> Row {
-    let last = b.starts.len() - 1
-    if !frame.wrap { return Row { line: std.num.min<u64>(row.line + count, last), sub: 0 } }
-    let at = row
-    for _ in 0..count {
-        if at.sub + 1 < b.rows_in(at.line, frame) {
-            at.sub += 1
-        } else if at.line < last {
-            at = Row { line: at.line + 1, sub: 0 }
-        } else {
-            break
-        }
-    }
-    at
-}
-
-pub fn Buffer.row_up(b: Buffer, row: Row, count: u64, frame: Frame) -> Row {
-    if !frame.wrap { return Row { line: row.line - std.num.min<u64>(count, row.line), sub: 0 } }
-    let at = row
-    for _ in 0..count {
-        if at.sub > 0 {
-            at.sub -= 1
-        } else if at.line > 0 {
-            at = Row { line: at.line - 1, sub: b.rows_in(at.line - 1, frame) - 1 }
-        } else {
-            break
-        }
-    }
-    at
-}
-
 // Moving
 
 pub fn Buffer.go_left(mut b: Buffer, extend: bool) {
@@ -816,17 +665,7 @@ pub fn Buffer.go_word_right(mut b: Buffer, extend: bool) {
 
 // Words
 
-/// What a word is made of: letters, digits and `_`, or else a run of spaces or of other marks.
-@derive(Copy, Eq)
-pub enum Kind { Word, Space, Mark }
-
-/// The kind of the character that starts at byte `at`.
-pub fn Buffer.kind_at(b: Buffer, at: u64) -> Kind {
-    let code = std.text.decode_char(b.doc.text(), at).c
-    if code == '_' { return .Word }
-    let .Some(c) = std.text.Char.check(code) else { return .Mark }
-    if std.text.is_alphanumeric(c) { .Word } else if std.text.is_whitespace(c) { .Space } else { .Mark }
-}
+pub fn Buffer.kind_at(b: Buffer, at: u64) -> Kind { kind_of(b.doc.text(), at) }
 
 pub fn Buffer.kind_before(b: Buffer, at: u64) -> Kind { b.kind_at(std.text.prev_grapheme(b.doc.text(), at)) }
 
@@ -848,62 +687,7 @@ pub fn Buffer.word_at(b: Buffer, at: u64) -> (u64, u64) {
 /// The line at byte `at`, with its line break.
 pub fn Buffer.whole_line_at(b: Buffer, at: u64) -> (u64, u64) {
     let line = b.line_of(at)
-    (b.starts[line], if line + 1 < b.starts.len() { b.starts[line + 1] } else { b.doc.len() })
-}
-
-// Scrolling
-
-/// The furthest the view scrolls: the last line at the bottom.
-pub fn Buffer.last_top(b: Buffer, frame: Frame) -> Row {
-    let last = b.starts.len() - 1
-    b.row_up(Row { line: last, sub: b.rows_in(last, frame) - 1 }, std.num.max<u64>(frame.height, 1) - 1, frame)
-}
-
-pub fn Buffer.scroll(mut b: Buffer, down: bool, count: u64, frame: Frame) {
-    b.top = if down { b.row_down(b.top, count, frame) } else { b.row_up(b.top, count, frame) }
-    b.keep_in_range(frame)
-}
-
-/// Brings the scroll position back in range after the text or the window changed.
-pub fn Buffer.keep_in_range(mut b: Buffer, frame: Frame) {
-    let last = b.last_top(frame)
-    if b.top.line >= b.starts.len() || last.is_before(b.top) { b.top = last }
-    if b.top.sub >= b.rows_in(b.top.line, frame) { b.top.sub = 0 }
-    if frame.wrap { b.left = 0 }
-}
-
-pub fn Row.is_before(a: Row, b: Row) -> bool { a.line < b.line || (a.line == b.line && a.sub < b.sub) }
-
-/// Scrolls just enough to show bytes `from..to`, which are on one line.
-pub fn Buffer.reveal(mut b: Buffer, from: u64, to: u64, frame: Frame) {
-    let (row, col) = b.place_of(from, frame)
-    let highest = b.row_up(row, std.num.max<u64>(frame.height, 1) - 1, frame)
-    if row.is_before(b.top) { b.top = row }
-    if b.top.is_before(highest) { b.top = highest }
-    if frame.wrap { return }
-    let (_, end) = b.place_of(to, frame)
-    let edge = std.num.max<u64>(end, col + 1)
-    if edge > b.left + frame.width { b.left = edge - std.num.min<u64>(frame.width, edge) }
-    if col < b.left { b.left = col }
-}
-
-/// Scrolls so that byte `at` is on the ninth row, as far as the text allows. When it is already
-/// in sight nothing moves.
-pub fn Buffer.bring_up(mut b: Buffer, at: u64, frame: Frame) {
-    let (row, _) = b.place_of(at, frame)
-    let bottom = b.row_down(b.top, std.num.max<u64>(frame.height, 1) - 1, frame)
-    if !row.is_before(b.top) && !bottom.is_before(row) { return }
-    b.top = b.row_up(row, 8, frame)
-    b.keep_in_range(frame)
-}
-
-/// Scrolls so that the view ends at part `part` of `parts` equal parts of the file.
-pub fn Buffer.jump(mut b: Buffer, part: u64, parts: u64, frame: Frame) {
-    let total = b.starts.len()
-    let bottom = std.num.max<u64>((part * total + parts - 1) / parts, 1) - 1
-    let end = Row { line: bottom, sub: b.rows_in(bottom, frame) - 1 }
-    b.top = b.row_up(end, std.num.max<u64>(frame.height, 1) - 1, frame)
-    b.keep_in_range(frame)
+    (b.starts[line], b.line_stop(line))
 }
 
 /// Where `query` occurs, looking in the given way.

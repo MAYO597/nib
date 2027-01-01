@@ -1,0 +1,123 @@
+/// The questions nib asks before it closes, overwrites or deletes something.
+namespace nib
+
+@derive(Copy, Eq, Show)
+pub enum Answer { Yes, No, Cancel }
+
+/// What nib is asking: about unsaved changes before it closes a file or quits, about a file that
+/// another program changed before it saves, about a file that is in the way of `save as`, about a
+/// file only root may write, about a copy of unsaved text it found, or about throwing a file away.
+@derive(Copy, Eq, Show)
+pub enum Asking { Close, Quit, Overwrite { then: Then }, SaveOver { then: Then }, Sudo { then: Then }, Restore, Trash, Forever }
+
+/// What to do once a file is saved.
+@derive(Copy, Eq, Show)
+pub enum Then { Stay, Close, Quit }
+
+pub struct Choice { pub label: str, pub key: str, pub answer: Answer }
+
+/// The question nib is asking, and the answers it takes.
+pub fn App.question(app: App, asking: Asking) -> (str, Vec<Choice>) {
+    let name = app.file().name.clone()
+    let cancel = Choice { label: "cancel", key: "Esc", answer: .Cancel }
+    match asking {
+        .Close | .Quit => ("save changes to $name?", [
+            Choice { label: "save", key: "Y", answer: .Yes }, Choice { label: "discard", key: "N", answer: .No }, cancel,
+        ]),
+        .Overwrite { .. } => ("$name changed on disk", [
+            Choice { label: "overwrite", key: "Y", answer: .Yes }, Choice { label: "reload", key: "R", answer: .No }, cancel,
+        ]),
+        .Trash => ("move ${name_of(app.node)} to the trash?", [Choice { label: "move", key: "Y", answer: .Yes }, cancel]),
+        .Forever => ("the trash is on another disk. delete ${name_of(app.node)} for good?", [
+            Choice { label: "delete", key: "Y", answer: .Yes }, cancel,
+        ]),
+        .SaveOver { .. } => ("${name_of(app.save_to)} already exists", [
+            Choice { label: "overwrite", key: "Y", answer: .Yes }, cancel,
+        ]),
+        .Sudo { .. } => ("${name_of(app.target())} needs root to save", [
+            Choice { label: "use sudo", key: "Y", answer: .Yes }, cancel,
+        ]),
+        .Restore => ("restore unsaved changes to $name?", [
+            Choice { label: "restore", key: "Y", answer: .Yes }, Choice { label: "discard", key: "N", answer: .No },
+        ]),
+    }
+}
+
+/// The next time the user quits, nib asks about every file again.
+pub fn App.stop_quitting(mut app: App) { for b in mut app.buffers { b.abandoned = false } }
+
+pub fn App.try_quit(mut app: App) needs { std.sys.Fs } {
+    for i in 0..app.buffers.len() {
+        if app.buffers[i].changed && !app.buffers[i].abandoned {
+            app.show_tab(i)
+            app.asking = .Some(.Quit)
+            return
+        }
+    }
+    for i in 0..app.buffers.len() { app.forget_copy(i) }
+    app.remember_spots(0, app.buffers.len())
+    app.done = true
+}
+
+pub fn App.key_answer(mut app: App, code: u32) needs { std.sys.Fs } {
+    let .Some(asked) = app.asking else { return }
+    let pressed = match key_of(code) {
+        .Text { text } => std.text.ascii_upper_str(text),
+        .Escape => "Esc",
+        _ => return,
+    }
+    let (_, choices) = app.question(asked)
+    for choice in choices {
+        if choice.key == pressed { return app.answer(choice.answer) }
+    }
+}
+
+pub fn App.answer(mut app: App, answer: Answer) needs { std.sys.Fs } {
+    let .Some(asked) = app.asking else { return }
+    app.asking = .None
+    match asked {
+        .Restore => app.answer_restore(answer),
+        .Trash | .Forever => app.answer_trash(asked, answer),
+        .Close => app.answer_unsaved(answer, .Close),
+        .Quit => app.answer_unsaved(answer, .Quit),
+        .Overwrite { then } => {
+            if answer is .No { app.reload() }
+            let saved = answer is .Yes && app.write_file(then)
+            app.finish(saved, then)
+        },
+        .SaveOver { then } => {
+            let saved = answer is .Yes && app.write_file(then)
+            app.finish(saved, then)
+        },
+        .Sudo { then } => if answer is .Yes {
+            app.start_sudo(then)
+        } else {
+            app.message = "Not saved"
+            app.finish(false, then)
+        },
+    }
+}
+
+priv fn App.answer_unsaved(mut app: App, answer: Answer, then: Then) needs { std.sys.Fs } {
+    let go_on = answer is .No || (answer is .Yes && app.save(then))
+    app.finish(go_on, then)
+}
+
+/// Goes on with `then` after the current file was saved or given up, or stays when `go_on` is
+/// `false`. When saving led to another question, or to one for a name, that one goes on later.
+pub fn App.finish(mut app: App, go_on: bool, then: Then) needs { std.sys.Fs } {
+    if app.asking.is_some() || app.wants.is_some() { return }
+    if !go_on {
+        app.save_to = ""
+        app.stop_quitting()
+        return
+    }
+    match then {
+        .Stay => {},
+        .Close => app.drop_tab(app.current),
+        .Quit => {
+            app.buffers[app.current].abandoned = true
+            app.try_quit()
+        },
+    }
+}

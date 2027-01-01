@@ -141,7 +141,7 @@ priv fn state_folder() -> str needs { std.sys.Env } {
 }
 
 /// Shows other nibs that this one is done with its copies.
-priv fn App.let_go(app: App) needs { std.sys.Fs, std.os.Libc } {
+pub fn App.let_go(app: App) needs { std.sys.Fs, std.os.Libc } {
     if app.memory is .Some(r) { r.let_go(app.held) }
 }
 

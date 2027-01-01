@@ -81,8 +81,8 @@ pub fn App.key_words(mut app: App, key: Key, mods: u8) -> bool {
 /// Types the picked word in place of its start.
 pub fn App.take_word(mut app: App) {
     let word = app.words[app.word].clone()
-    let from = app.buffers[app.current].word_start()
-    let start = app.buffers[app.current].text()[from..app.buffers[app.current].caret].clone()
+    let from = app.file().word_start()
+    let start = app.file().text()[from..app.file().caret].clone()
     app.words.clear()
     app.edit_each() { b =>
         let at = b.caret

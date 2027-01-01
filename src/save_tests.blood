@@ -1,0 +1,215 @@
+namespace nib
+
+test "a failed save says so and keeps the file changed" {
+    provide { std.sys.Fs.Empty, Clipboard.Absent } {
+        let app = three_files()
+        type_keys(mut app, "x")
+        press_ctrl(mut app, 's')
+        assert app.message.starts_with("Not saved")
+        assert app.buffers[0].changed
+    }
+}
+
+test "a file that changed on disk is shown, or asked about before saving" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = one_file("one\n")?
+        std.sys.write_text("/h/labs/a", "one\ntwo\n")?
+        app.check_disk()
+        assert app.buffers[0].text() == "one\ntwo\n"
+        assert app.message == "Reloaded a"
+        assert !app.buffers[0].changed
+        type_keys(mut app, "x")
+        std.sys.write_text("/h/labs/a", "theirs\n")?
+        app.check_disk()
+        assert app.buffers[0].text() == "xone\ntwo\n"
+        assert screen_row(drawn(mut app), 29).contains("● changed, also on disk")
+        press_ctrl(mut app, 's')
+        let g = drawn(mut app)
+        assert screen_row(g, 27).starts_with("  a changed on disk")
+        assert screen_row(g, 27).ends_with("overwrite Y   reload R   cancel Esc")
+        app.key(terminal.KEY_ESCAPE, 0)
+        assert std.sys.Fs.read_text("/h/labs/a")? == "theirs\n"
+        assert app.buffers[0].changed
+        // Reloading can be undone.
+        press_ctrl(mut app, 's')
+        app.key('r', 0)
+        assert app.buffers[0].text() == "theirs\n"
+        assert !app.buffers[0].changed
+        press_ctrl(mut app, 'z')
+        assert app.buffers[0].text() == "xone\ntwo\n"
+        press_ctrl(mut app, 's')
+        assert app.asking.is_none()
+        assert std.sys.Fs.read_text("/h/labs/a")? == "xone\ntwo\n"
+    }
+}
+
+test "quitting over a file that changed on disk asks twice and then quits" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = one_file("one\n")?
+        type_keys(mut app, "x")
+        std.sys.write_text("/h/labs/a", "theirs\n")?
+        press_ctrl(mut app, 'q')
+        app.key('y', 0)
+        assert app.asking is .Some(asked) && asked is .Overwrite { .. }
+        assert !app.done
+        app.key('y', 0)
+        assert app.done
+        assert std.sys.Fs.read_text("/h/labs/a")? == "xone\n"
+    }
+}
+
+test "unsaved text comes back after nib was killed" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = one_file("one\n")?
+        assert app.tend_copies() == 0
+        type_keys(mut app, "x")
+        let due = app.tend_copies()
+        assert due > app.now
+        assert (try std.sys.Fs.list("/h/state/nib")).is_err()
+        app.now = due
+        assert app.tend_copies() == 0
+        assert copies()? == 1
+
+        // A new nib finds the copy.
+        kill_nib()
+        let next = App.new(Config.standard(), [Buffer.new("/h/labs/a", "a", "~/labs", "one\n")], 106, 30)
+        next.memory = .Some(Memory { folder: "/h/state/nib", pid: 8 })
+        next.find_copies(0)
+        let g = drawn(mut next)
+        assert screen_row(g, 27).starts_with("  restore unsaved changes to a?")
+        assert screen_row(g, 27).ends_with("restore Y   discard N")
+        next.key(terminal.KEY_ESCAPE, 0)
+        assert next.asking.is_some()
+        next.key('y', 0)
+        assert next.buffers[0].text() == "xone\n"
+        assert next.buffers[0].changed
+        // Its own copy replaces the old one, and saving removes that.
+        assert copies()? == 1
+        for entry in std.sys.Fs.list("/h/state/nib")? { assert entry.name.ends_with(".8") || entry.name == ".8.lock" }
+        press_ctrl(mut next, 's')
+        assert next.tend_copies() == 0
+        assert copies()? == 0
+    }
+}
+
+test "copies go when the text is discarded" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = one_file("one\n")?
+        type_keys(mut app, "x")
+        app.copy_unsaved()
+        kill_nib()
+        let next = one_file("one\n")?
+        next.memory = .Some(Memory { folder: "/h/state/nib", pid: 8 })
+        next.find_copies(0)
+        next.key('n', 0)
+        assert next.asking.is_none()
+        assert next.buffers[0].text() == "one\n"
+        assert copies()? == 0
+        type_keys(mut next, "y")
+        next.copy_unsaved()
+        assert copies()? == 1
+        press_ctrl(mut next, 'q')
+        next.key('n', 0)
+        assert next.done
+        assert copies()? == 0
+    }
+}
+
+test "save as" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = labs()?
+        type_keys(mut app, "x")
+        app.copy_unsaved()
+        assert copies()? == 1
+        app.key('s', terminal.MOD_ALT)
+        assert app.prompt.field.text == "~/labs/a"
+        type_keys(mut app, "b.md")
+        app.key(terminal.KEY_ENTER, 0)
+        assert app.message == "Saved"
+        assert app.buffers[0].name == "ab.md"
+        assert app.buffers[0].path == "/h/labs/ab.md"
+        assert !app.buffers[0].changed
+        assert copies()? == 0
+        assert std.sys.Fs.read_text("/h/labs/a")? == "one\n"
+        assert std.sys.Fs.read_text("/h/labs/ab.md")? == "xone\n"
+        assert app.listed.len() == 2
+        // A file in the way is only replaced after a yes.
+        app.key('s', terminal.MOD_ALT)
+        press_ctrl(mut app, 'a')
+        type_keys(mut app, "notes.md")
+        app.key(terminal.KEY_ENTER, 0)
+        assert screen_row(drawn(mut app), 27).starts_with("  notes.md already exists")
+        app.key(terminal.KEY_ESCAPE, 0)
+        assert std.sys.Fs.read_text("/h/labs/notes.md")? == "1\n2\n3\n"
+        type_keys(mut app, "y")
+        press_ctrl(mut app, 's')
+        assert app.buffers[0].path == "/h/labs/ab.md"
+        assert std.sys.Fs.read_text("/h/labs/ab.md")? == "xyone\n"
+        app.key('s', terminal.MOD_ALT)
+        press_ctrl(mut app, 'a')
+        type_keys(mut app, "notes.md")
+        app.key(terminal.KEY_ENTER, 0)
+        app.key('y', 0)
+        assert std.sys.Fs.read_text("/h/labs/notes.md")? == "xyone\n"
+        assert app.buffers[0].name == "notes.md"
+    }
+}
+
+test "a file only root may write asks for sudo" {
+    // Windows has no sudo.
+    if std.os.windows() { return }
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = labs()?
+        provide { RootOnly } {
+            type_keys(mut app, "x")
+            press_ctrl(mut app, 's')
+            assert screen_row(drawn(mut app), 27).starts_with("  a needs root to save")
+            app.key(terminal.KEY_ESCAPE, 0)
+            assert app.message == "Not saved"
+            press_ctrl(mut app, 'q')
+            app.key('y', 0)
+            app.key('y', 0)
+            assert app.sudo == .Some(.Quit)
+            let .Some(r) = app.memory else { return }
+            assert std.sys.Fs.read_text(r.copy_of("/h/labs/a"))? == "xone\n"
+            app.end_sudo("sudo did not do it")
+            assert app.message == "Not saved: sudo did not do it"
+            assert !app.done && app.buffers[0].changed
+            press_ctrl(mut app, 'q')
+            app.key('y', 0)
+            app.key('y', 0)
+            app.end_sudo("")
+            assert app.done
+            assert copies()? == 0
+        }
+    }
+}
+
+test "a text without a file asks for a name" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let _ = labs()?
+        let app = App.new(Config.standard(), [Buffer.untitled("piped\n")], 106, 30)
+        app.memory = .Some(Memory { folder: "/h/state/nib", pid: 7 })
+        app.home = "/h"
+        app.here = "/h/labs"
+        app.root = "/h/labs"
+        assert !app.buffers[0].changed
+        type_keys(mut app, "x")
+        app.copy_unsaved()
+        assert copies()? == 1
+        press_ctrl(mut app, 'q')
+        app.key('y', 0)
+        assert app.wants == .Some(.SaveAs)
+        assert app.prompt.field.text == "~/labs/"
+        app.key(terminal.KEY_ESCAPE, 0)
+        assert !app.done && app.wants.is_none()
+        press_ctrl(mut app, 'q')
+        app.key('y', 0)
+        type_keys(mut app, "notes.md")
+        app.key(terminal.KEY_ENTER, 0)
+        app.key('y', 0)
+        assert app.done
+        assert std.sys.Fs.read_text("/h/labs/notes.md")? == "xpiped\n"
+        assert copies()? == 0
+    }
+}

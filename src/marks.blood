@@ -30,11 +30,6 @@ pub layer Git.System: Git needs { std.sys.Process, std.sys.Fs } {
     }
 }
 
-/// For tests: git knows nothing.
-pub layer Git.Absent: Git {
-    fn base(_path: str) -> Option<str> { .None }
-}
-
 /// Asks git about the files in sight that it was not asked about yet.
 pub fn App.tend_marks(mut app: App) needs { Git } {
     for tab in [app.current, app.other ?? app.current] {

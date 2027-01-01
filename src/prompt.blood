@@ -5,7 +5,8 @@ namespace nib
 @derive(Copy, Eq, Show)
 pub enum Wants { Line, Open, New, SaveAs, Rename, Folder }
 
-pub struct Entry { pub name: str, pub folder: bool, pub hidden: bool = false }
+/// A row of the list: a file or folder, or a line that a folder search found at `place`.
+pub struct Entry { pub name: str, pub folder: bool, pub hidden: bool = false, pub place: Option<Place> = .None }
 
 /// Where a result of a folder search is: a line, and the bytes of the match.
 pub struct Place { pub path: str, pub line: u64, pub hit: Hit }
@@ -22,8 +23,6 @@ pub struct Prompt {
     pub picked: Option<u64> = .None
     /// The first entry in sight.
     pub top: u64 = 0
-    /// For a folder search, where each of `shown` is.
-    pub places: Vec<Place> = []
 }
 
 /// How many entries are in sight at most.
@@ -46,23 +45,24 @@ priv fn App.near(app: App) -> str needs { std.sys.Fs } {
 
 /// The file or folder a command is about: the right-clicked one, or else the current file.
 pub fn App.subject(app: App) -> str {
-    if app.node.is_empty() { app.buffers[app.current].path.clone() } else { app.node.clone() }
+    if app.node.is_empty() { app.file().path.clone() } else { app.node.clone() }
 }
 
-/// Opens a prompt, or closes it when it is the one that is open.
-pub fn App.toggle_prompt(mut app: App, wants: Wants) needs { std.sys.Fs } {
-    if app.wants == .Some(wants) { return app.close_prompt() }
-    let picked = first_line(app.buffers[app.current].selected())
-    if app.searching { app.close_search() }
-    app.close_prompt()
-    if app.asking.is_some() { return }
+/// Opens a prompt, unless `closed` says that it is the one that was just closed.
+pub fn App.toggle_prompt(mut app: App, wants: Wants, closed: Option<Wants>) needs { std.sys.Fs } {
+    if closed != .Some(wants) { app.open_prompt(wants) }
+}
+
+priv fn App.open_prompt(mut app: App, wants: Wants) needs { std.sys.Fs } {
+    let picked = first_line(app.file().selected())
+    if !(app.find_rows is .Closed) { app.close_search() }
     let text = match wants {
         .Line => "",
         .Open | .New => app.short_path(app.near(), true),
-        .SaveAs => if app.buffers[app.current].path.is_empty() {
+        .SaveAs => if app.file().path.is_empty() {
             app.short_path(app.root, true)
         } else {
-            app.short_path(app.buffers[app.current].path, false)
+            app.short_path(app.file().path, false)
         },
         .Rename => name_of(app.subject()),
         .Folder => picked,
@@ -86,7 +86,8 @@ pub fn App.toggle_prompt(mut app: App, wants: Wants) needs { std.sys.Fs } {
 
 /// Asks for a name for the current text, and goes on with `then` once it is saved.
 pub fn App.ask_name(mut app: App, then: Then) needs { std.sys.Fs } {
-    app.toggle_prompt(.SaveAs)
+    app.close_prompt()
+    app.open_prompt(.SaveAs)
     app.after = then
 }
 
@@ -94,7 +95,7 @@ pub fn App.close_prompt(mut app: App) {
     if app.wants == .Some(.Folder) { app.last_found = std.mem.take(mut app.prompt) }
     app.wants = .None
     // The file without a name was not saved after all, so nib does not go on closing things.
-    if !(app.after is .Stay) { for b in mut app.buffers { b.abandoned = false } }
+    if !(app.after is .Stay) { app.stop_quitting() }
     app.after = .Stay
 }
 
@@ -232,7 +233,8 @@ priv fn App.type_path(mut app: App, text: str) needs { std.sys.Fs } {
 /// Goes into the folder at `index` of the list, or opens the file.
 pub fn App.take_entry(mut app: App, index: u64) needs { std.sys.Fs } {
     if index >= app.prompt.shown.len() { return }
-    if app.wants == .Some(.Folder) { return app.go_to_found(index) }
+    let found = app.prompt.shown[index].place.clone()
+    if found is .Some(place) { return app.go_to_found(index, place) }
     let (folder, _) = halves(app.prompt.field.text)
     let entry = app.prompt.shown[index].clone()
     app.type_path("$folder${entry.name}${if entry.folder { "/" } else { "" }}")
@@ -245,37 +247,42 @@ pub fn App.submit_prompt(mut app: App) needs { std.sys.Fs } {
     if app.prompt.picked is .Some(index) { return app.take_entry(index) }
     let text = app.prompt.field.text.clone()
     match wants {
-        .Line => return app.submit_line(text),
-        .Rename => return app.rename_to(text),
-        .Folder => return app.find_in_folder(),
-        _ => {},
-    }
-    let path = app.full_path(text)
-    if text.is_empty() || text.ends_with("/") {
-        app.message = "Type a name or pick one"
-        return
-    }
-    if is_folder(path) { return app.type_path("$text/") }
-    match wants {
-        .Open => {
-            let (file, spot) = split_spot(path)
-            // The start of a name is enough. New is there to make a file.
-            if spot.is_none() && !is_there(file) && !app.prompt.shown.is_empty() { return app.take_entry(0) }
-            let first = app.picking_first()
-            if app.open_path(file, spot) {
+        .Line => app.submit_line(text),
+        .Rename => app.rename_to(text),
+        .Folder => app.find_in_folder(),
+        .Open => if app.typed_path(text) is .Some(path) { app.submit_open(path) },
+        .New => if app.typed_path(text) is .Some(path) {
+            if is_there(path) {
+                app.message = "${name_of(path)} already exists"
+            } else if app.open_path(path, .None) {
                 app.wants = .None
-                // The tree was there for the case that nothing was picked.
-                if first { app.tree = false }
             }
         },
-        .New => if is_there(path) {
-            app.message = "${name_of(path)} already exists"
-        } else if app.open_path(path, .None) {
-            app.wants = .None
-        },
-        .SaveAs => app.save_as(path),
-        .Line | .Rename | .Folder => {},
+        .SaveAs => if app.typed_path(text) is .Some(path) { app.save_as(path) },
     }
+}
+
+/// The path of the file that is typed, or `None` when it is not one yet. A folder is gone into.
+priv fn App.typed_path(mut app: App, text: str) -> Option<str> needs { std.sys.Fs } {
+    if text.is_empty() || text.ends_with("/") {
+        app.message = "Type a name or pick one"
+        return .None
+    }
+    let path = app.full_path(text)
+    if !is_folder(path) { return .Some(path) }
+    app.type_path("$text/")
+    .None
+}
+
+priv fn App.submit_open(mut app: App, path: str) needs { std.sys.Fs } {
+    let (file, spot) = split_spot(path)
+    // The start of a name is enough. New is there to make a file.
+    if spot.is_none() && !is_there(file) && !app.prompt.shown.is_empty() { return app.take_entry(0) }
+    let first = app.picking_first()
+    if !app.open_path(file, spot) { return }
+    app.wants = .None
+    // The tree was there for the case that nothing was picked.
+    if first { app.tree = false }
 }
 
 priv fn App.submit_line(mut app: App, text: str) {
@@ -313,5 +320,5 @@ priv fn App.save_as(mut app: App, path: str) needs { std.sys.Fs } {
         return
     }
     let saved = app.write_file(then)
-    if app.asking.is_none() { app.finish(saved, then) }
+    app.finish(saved, then)
 }
