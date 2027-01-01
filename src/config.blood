@@ -8,13 +8,48 @@ pub enum ThemeChoice { Ink, Paper, System }
 /// What a shortcut can do.
 @derive(Copy, Eq, Show)
 pub enum Command { Save, Find, Replace, Undo, Redo, Files, Cut, Copy, Paste, Duplicate, Delete, SelectAll, Quit, Open, New, SaveAs, GoTo, Comment,
-    SelectNext, FindInFolder, Bracket, Wrap, Tree, Complete, Split, OtherSide, Rename, Trash }
+    SelectNext, FindInFolder, Bracket, Wrap, Tree, Complete, Split, OtherSide, Rename, Trash, Settings }
 
 /// A key with its modifiers. `code` is 0 when a command has no shortcut.
 @derive(Copy, Eq, Show)
 pub struct Chord { pub code: u32, pub mods: u8 }
 
 priv struct Binding { command: Command, name: str, chord: Chord }
+
+/// What the menus and the settings page call a command.
+pub fn Command.label(c: Command) -> str {
+    match c {
+        .Save => "Save",
+        .Find => "Find",
+        .Replace => "Replace",
+        .Undo => "Undo",
+        .Redo => "Redo",
+        .Files => "Files panel",
+        .Cut => "Cut",
+        .Copy => "Copy",
+        .Paste => "Paste",
+        .Duplicate => "Duplicate line",
+        .Delete => "Delete line",
+        .SelectAll => "Select all",
+        .Quit => "Quit",
+        .Open => "Open",
+        .New => "New file",
+        .SaveAs => "Save as",
+        .GoTo => "Go to line",
+        .Comment => "Comment line",
+        .SelectNext => "Select next match",
+        .FindInFolder => "Find in folder",
+        .Bracket => "Go to other bracket",
+        .Wrap => "Wrap lines",
+        .Tree => "Folder tree",
+        .Complete => "Complete word",
+        .Split => "Split view",
+        .OtherSide => "Other side of split",
+        .Rename => "Rename",
+        .Trash => "Move to trash",
+        .Settings => "Settings",
+    }
+}
 
 pub struct Config {
     pub theme: ThemeChoice = .Ink
@@ -55,6 +90,7 @@ pub fn Config.standard() -> Config {
             alt(.FindInFolder, "find_in_folder", 'f'), alt(.Wrap, "toggle_wrap", 'z'), alt(.Tree, "tree", 'b'),
             Binding { command: .OtherSide, name: "other_side", chord: Chord { code: terminal.KEY_F1 + 5, mods: 0 } },
             Binding { command: .Rename, name: "rename", chord: Chord { code: terminal.KEY_F1 + 1, mods: 0 } },
+            alt(.Settings, "settings", ','),
             // Nothing is thrown away by a slip of the finger.
             Binding { command: .Trash, name: "trash", chord: Chord { code: 0, mods: 0 } },
         ],
@@ -105,6 +141,33 @@ priv fn Config.set(mut c: Config, key: str, value: toml.Value) {
             c.complain("keys is a [keys] section")
         },
         _ => c.complain("unknown setting $key"),
+    }
+}
+
+/// A setting other than a shortcut, as `values_of` has it.
+pub fn Config.value(c: Config, key: str) -> str {
+    let flag = match key {
+        "theme" => return match c.theme {
+            .Ink => "ink",
+            .Paper => "paper",
+            .System => "system",
+        },
+        "tab" => return "${c.tab}",
+        "mouse" => c.mouse,
+        "line_numbers" => c.line_numbers,
+        "wrap" => c.wrap,
+        "auto_close" => c.auto_close,
+        _ => c.clean_on_save,
+    }
+    if flag { "true" } else { "false" }
+}
+
+/// What a setting other than a shortcut can be.
+pub fn values_of(key: str) -> Vec<str> {
+    match key {
+        "theme" => ["ink", "paper", "system"],
+        "tab" => ["$i" for i in 1..17],
+        _ => ["true", "false"],
     }
 }
 
@@ -164,7 +227,8 @@ priv fn key_code(key: str) -> u32 {
     }
     if key.is_empty() { return 0 }
     let first = std.text.decode_char(key, 0)
-    if first.len == key.len() { first.c } else { 0 }
+    // The arrows and such have codes too, but no name to write down.
+    if first.len == key.len() && key_of(first.c) is .Text { .. } { first.c } else { 0 }
 }
 
 /// The command a key press runs.
@@ -185,7 +249,16 @@ pub fn Config.hint(c: Config, command: Command) -> str {
 }
 
 priv fn Chord.show_short(c: Chord) -> str {
-    if c.code == 0 { return "" }
+    if c.mods == terminal.MOD_CTRL && c.code != 0 { "^${std.text.ascii_upper_str(c.key_name())}" } else { c.spell() }
+}
+
+/// Keys that do the same whatever the settings say: erasing, going to a tab, and the ways to find.
+pub fn Chord.is_fixed(c: Chord) -> bool {
+    if c.code == terminal.KEY_DELETE { return c.mods == 0 || c.mods == terminal.MOD_CTRL }
+    c.mods == terminal.MOD_ALT && ((c.code >= '1' && c.code <= '9') || c.code is 'a' | 'c' | 'w' | 'r')
+}
+
+priv fn Chord.key_name(c: Chord) -> str {
     let key = ""
     if c.code == terminal.KEY_INSERT {
         key = "insert"
@@ -198,15 +271,17 @@ priv fn Chord.show_short(c: Chord) -> str {
     } else {
         if std.text.Char.check(c.code) is .Some(char) { key.push_char(char) }
     }
-    if c.mods == terminal.MOD_CTRL {
-        let upper = std.text.ascii_upper_str(key)
-        return "^$upper"
-    }
+    key
+}
+
+/// A shortcut as the settings file has it: `ctrl+s`. `""` when there is none.
+pub fn Chord.spell(c: Chord) -> str {
+    if c.code == 0 { return "" }
     let out = ""
     if (c.mods & terminal.MOD_CTRL) != 0 { out.push("ctrl+") }
     if (c.mods & terminal.MOD_ALT) != 0 { out.push("alt+") }
     if (c.mods & terminal.MOD_SHIFT) != 0 { out.push("shift+") }
     if (c.mods & terminal.MOD_SUPER) != 0 { out.push("super+") }
-    out.push(key)
+    out.push(c.key_name())
     out
 }

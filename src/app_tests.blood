@@ -227,11 +227,12 @@ test "any size and any input is safe" (seed: u64) {
             terminal.KEY_END, terminal.KEY_PAGE_UP, terminal.KEY_PAGE_DOWN, terminal.KEY_ENTER, terminal.KEY_BACKSPACE,
             terminal.KEY_DELETE, terminal.KEY_TAB, terminal.KEY_ESCAPE, 'a', 'é', '漢', 'y', 'n', 9731, 128640]
         let chords = "sfzybxcvdkaqrrrong/eee] \\\\"
-        let alts = "sffzbcwr12"
+        let alts = "sffzbcwr12,,,"
         app.home = "/h"
         app.here = "/h/labs"
         app.root = "/h/labs"
         app.trash = "/h/trash"
+        app.config_path = "/h/.config/nib/config.toml"
         app.config.auto_close = seed % 3 == 1
         app.config.clean_on_save = seed % 3 == 2
         for _ in 0..400 {

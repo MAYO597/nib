@@ -7,6 +7,7 @@ pub struct Listed { pub path: str, pub name: str, pub folder: str }
 pub fn App.show_tab(mut app: App, index: u64) {
     if app.other == .Some(index) { app.switch_side() }
     app.current = index
+    app.settings.open = false
     app.message = ""
     app.menu = .None
     app.words.clear()

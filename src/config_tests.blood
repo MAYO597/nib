@@ -54,3 +54,28 @@ test "a rebound key leaves its old command" {
     assert c.command(Chord { code: 's', mods: CTRL }) == .None
     assert c.hint(.Delete) == ""
 }
+
+test "shortcuts read back as they are written" {
+    let c = Config.standard()
+    for binding in c.keys {
+        if binding.chord.code == 0 { continue }
+        assert Chord.parse(binding.chord.spell()) == .Some(binding.chord)
+        assert c.command(binding.chord) == .Some(binding.command)
+        assert !binding.chord.is_fixed()
+    }
+    for code in [terminal.KEY_UP, terminal.KEY_ENTER, terminal.KEY_TAB, terminal.KEY_BACKSPACE] {
+        assert Chord.parse(Chord { code, mods: CTRL }.spell()).is_none()
+    }
+    assert Chord { code: terminal.KEY_F1 + 11, mods: CTRL | terminal.MOD_SHIFT }.spell() == "ctrl+shift+f12"
+}
+
+test "every value of a setting can be read" {
+    for key in ["theme", "mouse", "line_numbers", "wrap", "tab", "auto_close", "clean_on_save"] {
+        for value in values_of(key) {
+            let raw = if key == "theme" { toml.format_toml_string(value) } else { value.clone() }
+            let c = Config.parse("$key = $raw")
+            assert c.problem == ""
+            assert c.value(key) == value
+        }
+    }
+}

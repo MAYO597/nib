@@ -31,6 +31,10 @@ pub enum Action {
     File { index: u64 }
     Segment { index: u64 }
     Answer { answer: Answer }
+    /// The settings page itself, the row of a setting, and one of its values.
+    Page
+    Setting { index: u64 }
+    Set { index: u64, value: u64 }
 }
 
 @derive(Copy, Eq, Show)
@@ -230,6 +234,8 @@ priv fn App.wheel(mut app: App, down: bool, x: u64, y: u64) {
     let p = app.places()
     if x < p.side && y >= TEXT_Y && y < TEXT_Y + p.height {
         app.panel_top = if down { app.panel_top + 3 } else { less(app.panel_top, 3) }
+    } else if app.settings.open {
+        app.scroll_settings(down)
     } else {
         let tab = app.tab_under(x, y) ?? app.current
         let frame = app.frame_of(tab)
@@ -276,7 +282,10 @@ priv fn App.act(mut app: App, action: Action) needs { std.sys.Fs, Clipboard } {
     }
     if !(action is .Word { .. } | .Nothing) { app.words.clear() }
     let menu = app.menu
-    if !(action is .Nothing) { app.menu = .None }
+    if !(action is .Nothing) {
+        app.menu = .None
+        app.settings.taking = false
+    }
     match action {
         .Look { way } => app.change_how(way),
         .Folder { index } => app.show_tree(folder_of(clean_path(app.listed[index].path))),
@@ -287,7 +296,7 @@ priv fn App.act(mut app: App, action: Action) needs { std.sys.Fs, Clipboard } {
             app.word = index
             app.take_word()
         },
-        .Nothing | .PromptField => {},
+        .Nothing | .PromptField | .Page => {},
         .PromptGo => app.submit_prompt(),
         .PromptClose => app.close_prompt(),
         .Pick { index } => app.take_entry(index),
@@ -325,6 +334,8 @@ priv fn App.act(mut app: App, action: Action) needs { std.sys.Fs, Clipboard } {
             app.buffers[app.current].jump(index + 1, app.segments(), frame)
         },
         .Answer { answer } => app.answer(answer),
+        .Setting { index } => app.click_setting(index),
+        .Set { index, value } => app.set_setting(index, value),
     }
 }
 

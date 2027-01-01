@@ -31,7 +31,7 @@ Every pull request runs the same commands.
 | `prompt.blood`, `folder.blood`, `field.blood` | asking for a file, a line or a name, finding in a folder, and the line you type in |
 | `words.blood`, `marks.blood`, `paint.blood` | completion, git marks, bold and dimmed code |
 | `files.blood`, `memory.blood`, `sudo.blood` | reading and writing files, what nib keeps between runs, files only root may write |
-| `config.blood`, `clipboard.blood` | settings and the clipboard |
+| `config.blood`, `settings.blood`, `clipboard.blood` | the settings file, the settings page and the clipboard |
 | `path.blood`, `trash.blood`, `windows.blood` | what differs between Linux, macOS and Windows |
 
 The tests are next to the code, in `*_tests.blood`. Most of them press keys and click on a screen in memory, so

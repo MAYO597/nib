@@ -88,12 +88,14 @@ priv fn start() -> u8
         spots.push(.None)
         files.push(Buffer.untitled(""))
     }
-    let config = read_config(home)
+    let config_path = settings_file(home)
+    let config = read_config(config_path)
     let pid = std.os.current_pid().to_u64()
     // The window's size follows when the terminal is set up.
     let app = App.new(move config, move files, 80, 24)
     app.memory = Memory.at(state_folder(), home, pid)
     app.home = home.clone()
+    app.config_path = config_path
     app.here = here
     app.root = root
     let data = std.sys.Env.var("XDG_DATA_HOME") ?? ""
@@ -145,10 +147,16 @@ pub fn App.let_go(app: App) needs { std.sys.Fs, std.os.Libc } {
     if app.memory is .Some(r) { r.let_go(app.held) }
 }
 
-priv fn read_config(home: str) -> Config needs { std.sys.Fs, std.sys.Env } {
-    let settings = if std.os.windows() { std.sys.Env.var("APPDATA") ?? "" } else { "" }
-    let folder = if settings.is_empty() { std.path.join(home, ".config") } else { slashes(settings) }
-    match open_file(std.path.join(folder, "nib/config.toml")) {
+/// Where the settings are, or `""` without a home folder.
+priv fn settings_file(home: str) -> str needs { std.sys.Env } {
+    let given = if std.os.windows() { std.sys.Env.var("APPDATA") ?? "" } else { "" }
+    if !given.is_empty() { return std.path.join(slashes(given), "nib/config.toml") }
+    if home.is_empty() { "" } else { std.path.join(home, ".config/nib/config.toml") }
+}
+
+priv fn read_config(path: str) -> Config needs { std.sys.Fs } {
+    if path.is_empty() { return Config.standard() }
+    match open_file(path) {
         .Text { text } => Config.parse(text),
         .New => Config.standard(),
         .Refused { why } => {
@@ -244,8 +252,9 @@ pub fn App.event(mut app: App, event: terminal.Event, received: [u8]) needs { st
         },
         .Resize { cols, rows, .. } => app.resize(cols.to_u64(), rows.to_u64()),
         .Focus { gained } => if gained { app.check_disk() },
-        .Background { light, .. } => if app.config.theme is .System && !app.flipped {
-            app.theme = if light { .Paper } else { .Ink }
+        .Background { light, .. } => {
+            app.light = light
+            app.follow_theme()
         },
         _ => {},
     }

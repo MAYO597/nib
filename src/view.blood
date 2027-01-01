@@ -31,8 +31,8 @@ priv const MENU_WIDTH: u64 = 27
 priv const LIST_WIDTH: u64 = 44
 priv const WORDS_SHOWN: u64 = 8
 
-priv fn pen(fg: terminal.Color, bg: terminal.Color) -> terminal.Style { terminal.style_fg_bg(fg, bg) }
-priv fn bold(fg: terminal.Color, bg: terminal.Color) -> terminal.Style { terminal.style_full(fg, bg, terminal.ATTR_BOLD) }
+pub fn pen(fg: terminal.Color, bg: terminal.Color) -> terminal.Style { terminal.style_fg_bg(fg, bg) }
+pub fn bold(fg: terminal.Color, bg: terminal.Color) -> terminal.Style { terminal.style_full(fg, bg, terminal.ATTR_BOLD) }
 
 /// `text` with every control character as a dot, for file names and messages.
 pub fn printable(text: str) -> str {
@@ -45,23 +45,23 @@ pub fn printable(text: str) -> str {
 }
 
 /// Writes `text` at a cell, cut off after `max` columns.
-priv fn put(mut g: terminal.Grid, x: u64, y: u64, max: u64, text: str, style: terminal.Style) {
+pub fn put(mut g: terminal.Grid, x: u64, y: u64, max: u64, text: str, style: terminal.Style) {
     if max == 0 || x >= g.cols || y >= g.rows { return }
     let _ = terminal.put_str_clipped(mut g, x, y, std.num.min<u64>(max, g.cols - x), printable(text), style)
 }
 
-priv fn fill(mut g: terminal.Grid, x: u64, y: u64, width: u64, style: terminal.Style) {
+pub fn fill(mut g: terminal.Grid, x: u64, y: u64, width: u64, style: terminal.Style) {
     if x < g.cols && y < g.rows {
         terminal.clear_rect(mut g, terminal.rect(x, y, std.num.min<u64>(width, g.cols - x), 1), style)
     }
 }
 
-priv fn App.hovered(app: App, x: u64, y: u64, width: u64) -> bool {
+pub fn App.hovered(app: App, x: u64, y: u64, width: u64) -> bool {
     app.pointer is .Some((px, py)) && py == y && px >= x && px < x + width
 }
 
 /// The background of something clickable: lit under the pointer, unless a question is in the way.
-priv fn App.back_at(app: App, c: Palette, x: u64, y: u64, width: u64) -> terminal.Color {
+pub fn App.back_at(app: App, c: Palette, x: u64, y: u64, width: u64) -> terminal.Color {
     if app.asking.is_none() && app.hovered(x, y, width) { c.hover } else { c.back }
 }
 
@@ -89,12 +89,16 @@ pub fn App.draw(mut app: App, mut g: terminal.Grid) {
     for y in 0..g.rows { fill(mut g, 0, y, g.cols, pen(c.ink, c.back)) }
 
     app.caret_cell = .None
-    if app.divider().is_some() && app.other is .Some(other) {
-        app.buffers[other].keep_in_range(app.frame_of(other))
-        app.draw_text(mut g, c, other)
+    if app.settings.open {
+        app.draw_settings(mut g, c)
+    } else {
+        if app.divider().is_some() && app.other is .Some(other) {
+            app.buffers[other].keep_in_range(app.frame_of(other))
+            app.draw_text(mut g, c, other)
+        }
+        app.draw_text(mut g, c, app.current)
+        app.draw_segments(mut g, c)
     }
-    app.draw_text(mut g, c, app.current)
-    app.draw_segments(mut g, c)
     app.draw_tabs(mut g, c)
     if app.shows_panel() { app.draw_panel(mut g, c) }
     app.draw_rules(mut g, c)
@@ -111,7 +115,7 @@ pub fn App.draw(mut app: App, mut g: terminal.Grid) {
 }
 
 /// A flat button ` label key ` that lights up under the pointer. Returns its width.
-priv fn App.button(mut app: App, mut g: terminal.Grid, c: Palette, x: u64, y: u64, label: str, key: str, action: Action) -> u64 {
+pub fn App.button(mut app: App, mut g: terminal.Grid, c: Palette, x: u64, y: u64, label: str, key: str, action: Action) -> u64 {
     let width = button_width(label, key)
     let back = if action is .Answer { .. } && app.hovered(x, y, width) { c.hover } else { app.back_at(c, x, y, width) }
     fill(mut g, x, y, width, pen(c.ink, back))
@@ -121,7 +125,7 @@ priv fn App.button(mut app: App, mut g: terminal.Grid, c: Palette, x: u64, y: u6
     width
 }
 
-priv fn button_width(label: str, key: str) -> u64 {
+pub fn button_width(label: str, key: str) -> u64 {
     let size = label.str_width() + 2
     if key.is_empty() { size } else { size + 1 + key.str_width() }
 }
@@ -182,7 +186,7 @@ priv fn App.draw_rules(mut app: App, mut g: terminal.Grid, c: Palette) {
     }
     let lines: Vec<u64> = []
     if app.shows_panel() { lines.push(PANEL_WIDTH - 1) }
-    if app.divider() is .Some(x) { lines.push(x) }
+    if !app.settings.open && app.divider() is .Some(x) { lines.push(x) }
     for x in lines {
         put(mut g, x, 1, 1, "┬", style)
         for y in TEXT_Y..bottom { put(mut g, x, y, 1, "│", style) }
@@ -684,17 +688,10 @@ priv fn App.draw_bar(mut app: App, mut g: terminal.Grid, c: Palette) {
 
 priv fn App.draw_menu(mut app: App, mut g: terminal.Grid, c: Palette, menu: Menu) {
     let bottom = app.bottom()
-    let items: Vec<(str, Command)> = match menu.kind {
-        .Text => [
-            ("Cut", .Cut), ("Copy", .Copy), ("Paste", .Paste), ("Find this", .Find),
-            ("Duplicate line", .Duplicate), ("Delete line", .Delete),
-        ],
-        .Files => [
-            ("Open", .Open), ("New file", .New), ("Save as", .SaveAs), ("Find in folder", .FindInFolder),
-            ("Folder tree", .Tree), ("Split view", .Split), ("Wrap lines", .Wrap), ("Go to line", .GoTo),
-            ("Comment line", .Comment),
-        ],
-        .Node => [("New file here", .New), ("Rename", .Rename), ("Move to trash", .Trash)],
+    let items: Vec<Command> = match menu.kind {
+        .Text => [.Cut, .Copy, .Paste, .Find, .Duplicate, .Delete],
+        .Files => [.Open, .New, .SaveAs, .FindInFolder, .Tree, .Split, .Wrap, .GoTo, .Comment, .Settings],
+        .Node => [.New, .Rename, .Trash],
     }
     let height = items.len() + 2
     let x = std.num.min<u64>(menu.x, less(less(app.cols, 4), MENU_WIDTH))
@@ -708,7 +705,12 @@ priv fn App.draw_menu(mut app: App, mut g: terminal.Grid, c: Palette, menu: Menu
     }
     app.draw_box(mut g, c, x, y, MENU_WIDTH, items.len())
     let row = y + 1
-    for (label, command) in items {
+    for command in items {
+        let label = match command {
+            .Find => "Find this",
+            .New if menu.kind is .Node => "New file here",
+            _ => command.label(),
+        }
         let inner = MENU_WIDTH - 2
         let hot = app.hovered(x + 1, row, inner)
         let back = if hot { c.ink } else { c.back }
