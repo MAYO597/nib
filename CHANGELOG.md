@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 (2027-01-01)
 
-The first public version, for Linux:
+The first public version, for Linux on x86-64 with glibc 2.36 or newer:
 
 - Editing with the mouse and the usual shortcuts, tabs, undo and the system clipboard
 - A file picker, a folder tree with rename and trash, and a split view

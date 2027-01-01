@@ -41,7 +41,19 @@ and you can change every color in them.
 nib runs on Linux. Support for macOS and Windows is being worked on in the
 [`macos-windows`](https://github.com/MAYO597/nib/tree/macos-windows) branch and is not ready yet.
 
-There are no ready-made downloads yet, so you build it yourself. You need
+The [download](https://github.com/MAYO597/nib/releases/latest) is for x86-64 with glibc 2.36 or newer, such as
+Debian 12, Ubuntu 24.04, Fedora 37 and later ones:
+
+```sh
+curl -LO https://github.com/MAYO597/nib/releases/download/v0.1.0/nib-0.1.0-linux-x86_64.tar.gz
+tar -xzf nib-0.1.0-linux-x86_64.tar.gz
+install -Dm755 nib-0.1.0-linux-x86_64/nib ~/.local/bin/nib
+```
+
+This puts it in `~/.local/bin`, which has to be in your `PATH`. nib also uses a few programs when they are there:
+`wl-copy` or `xclip` for the clipboard, `git` for the marks beside the lines, and `hunspell` for spelling.
+
+To build it yourself you need
 [Blood](https://github.com/anomalyco/blood#install) 0.0.30 and Clang 16 or newer.
 
 ```sh
