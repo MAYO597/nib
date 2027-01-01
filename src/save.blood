@@ -24,9 +24,9 @@ pub fn App.save(mut app: App, then: Then) -> bool needs { std.sys.Fs } {
         return false
     }
     match open_file(app.buffers[b].path) {
-        .Text { text } => if !app.buffers[b].was_saved_as(text) && app.buffers[b].text() != text {
+        .Text { text, encoding } => if !app.buffers[b].is_on_disk(text, encoding) && (app.buffers[b].text() != text || app.buffers[b].encoding != encoding) {
             if !app.buffers[b].changed {
-                app.take_over(b, text)
+                app.take_over(b, text, encoding)
                 return true
             }
             app.asking = .Some(.Overwrite { then })
@@ -54,8 +54,15 @@ pub fn App.write_file(mut app: App, then: Then) -> bool needs { std.sys.Fs } {
         app.buffers[app.current].clean(keeps_blanks(name))
         app.follow_cursor()
     }
+    let bytes = match app.file().bytes() {
+        .Ok(bytes) => bytes,
+        .Err(_) => {
+            app.asking = .Some(.Unfit { then })
+            return false
+        },
+    }
     try {
-        save_file(app.target(), app.file().text().to_owned())?
+        save_file(app.target(), bytes)?
         app.wrote()
         true
     } catch {
@@ -80,6 +87,7 @@ priv fn App.wrote(mut app: App) needs { std.sys.Fs } {
         let (name, folder) = app.name_and_folder(path)
         app.buffers[b].rename(path, name, folder)
         app.list(b)
+        app.note_recent(path)
     }
     app.buffers[b].mark_saved()
     app.buffers[b].base_known = false
@@ -87,10 +95,13 @@ priv fn App.wrote(mut app: App) needs { std.sys.Fs } {
     app.grow_tree()
 }
 
-/// Gets ready to save the current file with sudo. What sudo copies into place is nib's own copy of
-/// the text, which stays until that worked.
+/// The first character of the current file that its encoding does not have.
+pub fn App.missing_mark(app: App) -> str { if app.file().bytes() is .Err(mark) { mark } else { "" } }
+
+/// Gets ready to save the current file with sudo, which copies a file of nib's own into place. The copy of
+/// the unsaved text stays until that worked.
 pub fn App.start_sudo(mut app: App, then: Then) needs { std.sys.Fs } {
-    if app.keep_copy(app.current) {
+    if app.keep_copy(app.current) && app.hand_off() {
         app.sudo = .Some(then)
     } else {
         app.message = "Not saved: no copy for sudo to use"
@@ -98,10 +109,18 @@ pub fn App.start_sudo(mut app: App, then: Then) needs { std.sys.Fs } {
     }
 }
 
+/// Writes the file for sudo to copy. `false` when that did not work.
+priv fn App.hand_off(app: App) -> bool needs { std.sys.Fs } {
+    let .Some(r) = app.memory else { return false }
+    let .Ok(bytes) = app.file().bytes() else { return false }
+    (try std.sys.Fs.write(r.handed_off(app.file().path), bytes)).is_ok()
+}
+
 /// After sudo ran. `problem` is empty when the file was saved.
 pub fn App.end_sudo(mut app: App, problem: str) needs { std.sys.Fs } {
     let .Some(then) = app.sudo else { return }
     app.sudo = .None
+    if app.memory is .Some(r) { drop_copy(r.handed_off(app.file().path)) }
     if problem.is_empty() { app.wrote() } else { app.message = "Not saved: $problem" }
     app.finish(problem.is_empty(), then)
 }
@@ -146,12 +165,16 @@ pub fn App.auto_save(mut app: App, index: u64) -> bool needs { std.sys.Fs } {
     if app.config.value(.AutoSave) == "off" || app.buffers[index].path.is_empty() { return false }
     if app.buffers[index].stale || app.buffers[index].tried == .Some(rev) { return false }
     app.buffers[index].tried = .Some(rev)
-    let .Text { text } = open_file(app.buffers[index].path) else { return false }
-    if !app.buffers[index].was_saved_as(text) {
+    let .Text { text, encoding } = open_file(app.buffers[index].path) else { return false }
+    if !app.buffers[index].is_on_disk(text, encoding) {
         app.buffers[index].stale = true
         return false
     }
-    try { save_file(app.buffers[index].path, app.buffers[index].text().to_owned())? } catch {
+    let .Ok(bytes) = app.buffers[index].bytes() else {
+        app.message = "Not saved: not all of it is ${app.buffers[index].encoding.label()}"
+        return false
+    }
+    try { save_file(app.buffers[index].path, bytes)? } catch {
         std.sys.IoError { kind, .. } => {
             app.message = "Not saved: ${kind.message()}"
             return false
@@ -165,8 +188,8 @@ pub fn App.auto_save(mut app: App, index: u64) -> bool needs { std.sys.Fs } {
 // Files changed by other programs
 
 /// Shows `text`, which another program wrote, in tab `index`.
-priv fn App.take_over(mut app: App, index: u64, text: str) {
-    app.buffers[index].reload(text)
+priv fn App.take_over(mut app: App, index: u64, text: str, encoding: Encoding) {
+    app.buffers[index].reload(text, encoding)
     app.message = "Reloaded ${app.buffers[index].name}"
 }
 
@@ -178,13 +201,13 @@ pub fn App.check_disk(mut app: App) needs { std.sys.Fs } {
     for i in 0..app.buffers.len() {
         if app.buffers[i].path.is_empty() { continue }
         app.buffers[i].base_known = false
-        let .Text { text } = open_file(app.buffers[i].path) else { continue }
-        if app.buffers[i].was_saved_as(text) {
+        let .Text { text, encoding } = open_file(app.buffers[i].path) else { continue }
+        if app.buffers[i].is_on_disk(text, encoding) {
             app.buffers[i].stale = false
         } else if app.buffers[i].changed {
             app.buffers[i].stale = true
         } else {
-            app.take_over(i, text)
+            app.take_over(i, text, encoding)
         }
     }
     app.follow_cursor()
@@ -193,7 +216,7 @@ pub fn App.check_disk(mut app: App) needs { std.sys.Fs } {
 /// Throws away the unsaved changes for what is on disk now. Undo brings them back.
 pub fn App.reload(mut app: App) needs { std.sys.Fs } {
     match open_file(app.file().path) {
-        .Text { text } => app.take_over(app.current, text),
+        .Text { text, encoding } => app.take_over(app.current, text, encoding),
         .New => app.message = "Not reloaded: the file is gone",
         .Refused { why } => app.message = "Not reloaded: $why",
     }

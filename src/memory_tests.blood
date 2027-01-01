@@ -65,10 +65,10 @@ test "only the last places are kept" {
         let spots = [Spot { path: "/f$i", line: i + 1, character: 2 } for i in 0..510]
         r.remember(spots)
         assert r.last_spot("/f0").is_none()
-        assert r.last_spot("/f509") == .Some((510, 2))
+        assert r.last_spot("/f509") is .Some(s) && s.line == 510 && s.character == 2
         r.remember([Spot { path: "/f509", line: 3, character: 4 }, Spot { path: "/f508", line: 1, character: 1 }])
-        assert r.last_spot("/f509") == .Some((3, 4))
+        assert r.last_spot("/f509") is .Some(s) && s.line == 3 && s.character == 4
         assert r.last_spot("/f508").is_none()
-        assert r.last_spot("/f507") == .Some((508, 2))
+        assert r.last_spot("/f507") is .Some(s) && s.line == 508 && s.character == 2
     }
 }

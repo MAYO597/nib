@@ -27,6 +27,10 @@ pub enum Action {
     PromptClose
     Pick { index: u64 }
     Tab { index: u64 }
+    /// Folds or opens the block at a line of a tab.
+    Fold { tab: u64, line: u64 }
+    /// A row of the preview, which comes from this line.
+    Source { line: u64 }
     CloseTab { index: u64 }
     File { index: u64 }
     Segment { index: u64 }
@@ -51,9 +55,9 @@ pub enum MenuKind { Text, Files, Node }
 pub struct Menu { pub x: u64, pub y: u64, pub kind: MenuKind }
 
 /// What moves along with the pointer while the button is down: the end of the selection, the selected
-/// text on its way to byte `to`, or a tab.
+/// text on its way to byte `to`, a block of columns from its first corner, or a tab.
 @derive(Copy, Eq, Show)
-pub enum Drag { Nothing, Selection, Text { to: Option<u64> }, Tab { index: u64 } }
+pub enum Drag { Nothing, Selection, Text { to: Option<u64> }, Columns { corner: Cell }, Tab { index: u64 } }
 
 /// A press in the text. `count` is 2 for a double click, which selects words, and 3 for lines.
 @derive(Copy)
@@ -62,7 +66,7 @@ priv struct Press { time: u64, x: u64, y: u64, count: u64, from: u64, to: u64 }
 /// The longest time between the clicks of a double click.
 priv const DOUBLE_CLICK: u64 = 400_000_000
 
-pub fn App.mouse(mut app: App, kind: u8, button: u8, x: u64, y: u64) needs { std.sys.Fs, Clipboard } {
+pub fn App.mouse(mut app: App, kind: u8, button: u8, x: u64, y: u64, mods: u8 = 0) needs { std.sys.Fs, Clipboard } {
     if kind == terminal.MOUSE_LEAVE {
         app.pointer = .None
         return
@@ -71,7 +75,8 @@ pub fn App.mouse(mut app: App, kind: u8, button: u8, x: u64, y: u64) needs { std
     match kind {
         terminal.MOUSE_PRESS => {
             app.calm_down()
-            if button == 0 { app.click(x, y) } else if button == 2 { app.open_menu(x, y) }
+            app.note_start()
+            if button == 0 { app.click(x, y, (mods & terminal.MOD_ALT) != 0) } else if button == 2 { app.open_menu(x, y) }
         },
         terminal.MOUSE_DRAG => match app.drag {
             .Nothing => {},
@@ -80,6 +85,7 @@ pub fn App.mouse(mut app: App, kind: u8, button: u8, x: u64, y: u64) needs { std
                 let at = app.scroll_to(x, y)
                 app.drag = .Text { to: .Some(at) }
             },
+            .Columns { corner } => app.drag_block(corner, x, y),
             .Tab { index } => app.drag_tab(index, x, y),
         },
         terminal.MOUSE_RELEASE => {
@@ -113,7 +119,8 @@ priv fn App.tab_under(app: App, x: u64, y: u64) -> Option<u64> {
     .None
 }
 
-priv fn App.click(mut app: App, x: u64, y: u64) needs { std.sys.Fs, Clipboard } {
+/// A click with the left button. With Alt held down it starts a block of columns.
+priv fn App.click(mut app: App, x: u64, y: u64, alt: bool) needs { std.sys.Fs, Clipboard } {
     let hit = app.zone_at(x, y)
     if app.asking.is_some() {
         if hit is .Some(z) && z.action is .Answer { answer } { return app.answer(answer) }
@@ -128,6 +135,11 @@ priv fn App.click(mut app: App, x: u64, y: u64) needs { std.sys.Fs, Clipboard } 
     app.focus = .Text
     app.drag = .Selection
     app.buffers[app.current].single()
+    if alt {
+        app.put_cursor(x, y)
+        app.drag = .Columns { corner: app.cell_under(x, y) }
+        return
+    }
     let count: u64 = 1
     if app.pressed is .Some(last) && last.x == x && last.y == y && app.now - last.time <= DOUBLE_CLICK {
         count = last.count % 3 + 1
@@ -162,6 +174,21 @@ priv fn App.byte_under(app: App, x: u64, y: u64) -> u64 {
     let frame = app.frame()
     let row = app.buffers[b].row_down(app.buffers[b].top, less(y, TEXT_Y), frame)
     app.buffers[b].byte_at(row, app.buffers[b].left + less(x, app.places().text_x), frame)
+}
+
+/// The line and column at a cell, also past the end of the line.
+priv fn App.cell_under(app: App, x: u64, y: u64) -> Cell {
+    let frame = app.frame()
+    // The columns of a wrapped line are not those of the screen.
+    if frame.wrap { return app.file().cell_of(app.byte_under(x, y), frame) }
+    let row = app.file().row_down(app.file().top, less(y, TEXT_Y), frame)
+    Cell { line: row.line, col: app.file().left + less(x, app.places().text_x) }
+}
+
+/// Selects the columns between `corner` and the pointer.
+priv fn App.drag_block(mut app: App, corner: Cell, x: u64, y: u64) {
+    let _ = app.scroll_to(x, y)
+    app.set_block(corner, app.cell_under(x, std.num.clamp<u64>(y, TEXT_Y, app.bottom() - 1)))
 }
 
 /// Drops the dragged text, or only places the cursor when it was not dragged.
@@ -240,6 +267,8 @@ priv fn App.wheel(mut app: App, down: bool, x: u64, y: u64) {
         app.panel_top = if down { app.panel_top + lines } else { less(app.panel_top, lines) }
     } else if app.settings.open {
         app.scroll_settings(down)
+    } else if app.previews() && app.divider() is .Some(middle) && x > middle {
+        app.scroll_preview(down, lines)
     } else {
         let tab = app.tab_under(x, y) ?? app.current
         let frame = app.frame_of(tab)
@@ -331,6 +360,10 @@ priv fn App.act(mut app: App, action: Action) needs { std.sys.Fs, Clipboard } {
             app.show_tab(index)
             app.drag = .Tab { index }
         },
+        .Fold { tab, line } => {
+            let _ = app.buffers[tab].toggle_fold(line)
+        },
+        .Source { line } => app.go_to(line + 1, 1),
         .CloseTab { index } => app.close_tab(index),
         .File { index } => app.show_file(index),
         .Segment { index } => {

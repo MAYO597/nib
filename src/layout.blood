@@ -122,14 +122,14 @@ priv fn Buffer.rows_in(b: Buffer, line: u64, frame: Frame) -> u64 {
 }
 
 pub fn Buffer.row_down(b: Buffer, row: Row, count: u64, frame: Frame) -> Row {
-    let last = b.starts.len() - 1
-    if !frame.wrap { return Row { line: std.num.min<u64>(row.line + count, last), sub: 0 } }
+    let plain = !frame.wrap && b.folds.is_empty()
+    if plain { return Row { line: std.num.min<u64>(row.line + count, b.starts.len() - 1), sub: 0 } }
     let at = row
     for _ in 0..count {
         if at.sub + 1 < b.rows_in(at.line, frame) {
             at.sub += 1
-        } else if at.line < last {
-            at = Row { line: at.line + 1, sub: 0 }
+        } else if b.line_below(at.line) is .Some(line) {
+            at = Row { line, sub: 0 }
         } else {
             break
         }
@@ -138,13 +138,14 @@ pub fn Buffer.row_down(b: Buffer, row: Row, count: u64, frame: Frame) -> Row {
 }
 
 pub fn Buffer.row_up(b: Buffer, row: Row, count: u64, frame: Frame) -> Row {
-    if !frame.wrap { return Row { line: row.line - std.num.min<u64>(count, row.line), sub: 0 } }
+    let plain = !frame.wrap && b.folds.is_empty()
+    if plain { return Row { line: row.line - std.num.min<u64>(count, row.line), sub: 0 } }
     let at = row
     for _ in 0..count {
         if at.sub > 0 {
             at.sub -= 1
-        } else if at.line > 0 {
-            at = Row { line: at.line - 1, sub: b.rows_in(at.line - 1, frame) - 1 }
+        } else if b.line_above(at.line) is .Some(line) {
+            at = Row { line, sub: b.rows_in(line, frame) - 1 }
         } else {
             break
         }
@@ -156,7 +157,7 @@ pub fn Buffer.row_up(b: Buffer, row: Row, count: u64, frame: Frame) -> Row {
 
 /// The furthest the view scrolls: the last line at the bottom.
 pub fn Buffer.last_top(b: Buffer, frame: Frame) -> Row {
-    let last = b.starts.len() - 1
+    let last = b.shown_line(b.starts.len() - 1)
     b.row_up(Row { line: last, sub: b.rows_in(last, frame) - 1 }, std.num.max<u64>(frame.height, 1) - 1, frame)
 }
 
@@ -169,6 +170,7 @@ pub fn Buffer.scroll(mut b: Buffer, down: bool, count: u64, frame: Frame) {
 pub fn Buffer.keep_in_range(mut b: Buffer, frame: Frame) {
     let last = b.last_top(frame)
     if b.top.line >= b.starts.len() || last.is_before(b.top) { b.top = last }
+    b.top.line = b.shown_line(b.top.line)
     if b.top.sub >= b.rows_in(b.top.line, frame) { b.top.sub = 0 }
     if frame.wrap { b.left = 0 }
 }
@@ -177,6 +179,7 @@ pub fn Row.is_before(a: Row, b: Row) -> bool { a.line < b.line || (a.line == b.l
 
 /// Scrolls just enough to show bytes `from..to`, which are on one line, with the margin around it.
 pub fn Buffer.reveal(mut b: Buffer, from: u64, to: u64, frame: Frame) {
+    b.uncover(from)
     let (row, col) = b.place_of(from, frame)
     let room = std.num.max<u64>(frame.height, 1) - 1
     let margin = std.num.min<u64>(frame.margin, room / 2)
@@ -199,6 +202,7 @@ pub fn Buffer.reveal(mut b: Buffer, from: u64, to: u64, frame: Frame) {
 /// Scrolls so that byte `at` is on the ninth row, as far as the text allows. When it is already
 /// in sight nothing moves.
 pub fn Buffer.bring_up(mut b: Buffer, at: u64, frame: Frame) {
+    b.uncover(at)
     let (row, _) = b.place_of(at, frame)
     let bottom = b.row_down(b.top, std.num.max<u64>(frame.height, 1) - 1, frame)
     if !row.is_before(b.top) && !bottom.is_before(row) { return }
@@ -209,7 +213,7 @@ pub fn Buffer.bring_up(mut b: Buffer, at: u64, frame: Frame) {
 /// Scrolls so that the view ends at part `part` of `parts` equal parts of the file.
 pub fn Buffer.jump(mut b: Buffer, part: u64, parts: u64, frame: Frame) {
     let total = b.starts.len()
-    let bottom = std.num.max<u64>((part * total + parts - 1) / parts, 1) - 1
+    let bottom = b.shown_line(std.num.max<u64>((part * total + parts - 1) / parts, 1) - 1)
     let end = Row { line: bottom, sub: b.rows_in(bottom, frame) - 1 }
     b.top = b.row_up(end, std.num.max<u64>(frame.height, 1) - 1, frame)
     b.keep_in_range(frame)

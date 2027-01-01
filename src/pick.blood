@@ -1,0 +1,114 @@
+/// Lists to pick from by typing a part of a name: commands, files, and places in the text.
+namespace nib
+
+/// More rows than this are not worth scrolling through.
+priv const MOST_SHOWN: u64 = 300
+
+/// Whether the prompt is such a list. The others ask for a line, a path or a text.
+pub fn Wants.is_pick(w: Wants) -> bool {
+    match w {
+        .Line | .Open | .New | .SaveAs | .Rename | .Folder => false,
+        .Command | .File | .Recent | .Symbol | .Bookmark | .Snippet | .Encoding => true,
+    }
+}
+
+/// What nib says instead of showing an empty list.
+priv fn App.why_empty(app: App, wants: Wants) -> str {
+    match wants {
+        .File => "No files in ${short_folder(app.root, app.home)}",
+        .Recent => if app.config.is_on(.Recent) { "No other files yet" } else { "Recent files are off in the settings" },
+        .Symbol => "No functions or headings in this file",
+        .Bookmark => "No bookmarks yet: ${app.config.hint(.Bookmark)} sets one",
+        .Snippet => "No snippets for this file: add them to config.toml",
+        _ => "Nothing to pick from",
+    }
+}
+
+pub fn App.open_picks(mut app: App, wants: Wants) needs { std.sys.Fs } {
+    let all = app.picks(wants)
+    if all.is_empty() {
+        app.message = app.why_empty(wants)
+        return
+    }
+    app.wants = .Some(wants)
+    app.prompt = Prompt { all }
+    app.narrow()
+}
+
+/// Everything there is to pick from.
+priv fn App.picks(app: App, wants: Wants) -> Vec<Entry> needs { std.sys.Fs } {
+    let rows: Vec<Entry> = []
+    let here = app.file().path.clone()
+    match wants {
+        .Command => for binding in app.config.keys {
+            if binding.command is .Commands { continue }
+            rows.push(Entry { name: binding.command.label(), note: binding.chord.show_short(), take: .Run { command: binding.command } })
+        },
+        .File => for path in files_below(app.root, app.config.is_on(.HiddenFiles)).0 {
+            rows.push(Entry { name: path_from(app.root, path), take: .Open { path: path.clone() } })
+        },
+        .Recent => if app.memory is .Some(r) && app.config.is_on(.Recent) {
+            for path in r.recent() {
+                if path != here && is_there(path) { rows.push(Entry { name: short_folder(path, app.home), take: .Open { path: path.clone() } }) }
+            }
+        },
+        .Symbol => for symbol in app.file().symbols() {
+            rows.push(Entry { name: symbol.name.clone(), note: "${symbol.line + 1}", take: .Go { tab: app.current, line: symbol.line } })
+        },
+        .Bookmark => for tab in 0..app.buffers.len() {
+            for line in app.buffers[tab].bookmarks {
+                let text = app.buffers[tab].line_text(line).trim().clone()
+                rows.push(Entry { name: "${app.buffers[tab].name}:${line + 1}  $text", take: .Go { tab, line } })
+            }
+        },
+        .Snippet => for snippet in app.config.snippets_for(app.file().name) {
+            rows.push(Entry { name: snippet.name.clone(), note: first_line(snippet.text), take: .Insert { snippet: snippet.text.clone() } })
+        },
+        .Encoding => for encoding in ENCODINGS {
+            rows.push(Entry { name: encoding.label(), note: if encoding == app.file().encoding { "now" } else { "" }, take: .Encode { encoding } })
+        },
+        _ => {},
+    }
+    rows
+}
+
+/// Shows the rows that go with what is typed, the best first, and picks that one.
+pub fn App.narrow(mut app: App) {
+    let query = app.prompt.field.text.trim().clone()
+    let shown: Vec<Entry> = []
+    if query.is_empty() {
+        for i in 0..std.num.min<u64>(app.prompt.all.len(), MOST_SHOWN) { shown.push(app.prompt.all[i].clone()) }
+    } else {
+        let names = [entry.name.clone() for entry in app.prompt.all]
+        let matcher = fuzzy.Matcher.new(.Smart)
+        for row in matcher.rank_lines(query, names, MOST_SHOWN, .Fuzzy) { shown.push(app.prompt.all[row.index].clone()) }
+    }
+    app.prompt.picked = if shown.is_empty() { .None } else { .Some(0) }
+    app.prompt.shown = shown
+    app.prompt.top = 0
+}
+
+/// Does what the taken row is for.
+pub fn App.take_pick(mut app: App, take: Take) needs { std.sys.Fs, Clipboard } {
+    app.close_prompt()
+    match take {
+        .Path | .Found { .. } => {},
+        .Run { command } => app.run(command),
+        .Open { path } => { let _ = app.open_path(path, .None) },
+        .Go { tab, line } => {
+            if tab != app.current { app.show_tab(tab) }
+            app.go_to(line + 1, 1)
+        },
+        .Insert { snippet } => {
+            let frame = app.frame()
+            app.edit() { b =>
+                let (from, to) = b.selection()
+                b.insert_snippet(from, to, snippet, frame)
+            }
+        },
+        .Encode { encoding } => {
+            app.buffers[app.current].set_encoding(encoding)
+            app.message = if app.file().changed { "Counts when you save" } else { "" }
+        },
+    }
+}

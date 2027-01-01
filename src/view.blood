@@ -71,6 +71,7 @@ pub fn App.draw(mut app: App, mut g: terminal.Grid) {
             app.draw_text(mut g, c, other)
         }
         app.draw_text(mut g, c, app.current)
+        if app.previews() && app.divider() is .Some(middle) { app.draw_preview(mut g, c, middle) }
         app.draw_segments(mut g, c)
         if app.shows_caret() && app.caret_cell is .Some((x, y)) { terminal.set_cursor(mut g, x, y, true) }
     }
@@ -330,7 +331,7 @@ priv fn App.draw_text(mut app: App, mut g: terminal.Grid, c: Palette, b: u64) {
     let y: u64 = 0
     while y < look.places.height && row.line < app.buffers[b].line_count() {
         y += app.draw_line(mut g, c, look, row, y)
-        row = Row { line: row.line + 1, sub: 0 }
+        row = Row { line: app.buffers[b].line_below(row.line) ?? app.buffers[b].line_count(), sub: 0 }
     }
     for i in y..look.places.height { app.draw_ruler(mut g, c, look, i) }
 }
@@ -380,6 +381,7 @@ priv fn App.draw_line(mut app: App, mut g: terminal.Grid, colors: Palette, look:
         app.draw_ruler(mut g, c, look, i)
     }
     app.draw_margin(mut g, c, look, row, y, rows)
+    let mistakes = app.mistakes_in(b, row.line)
     let finding = look.active && !(app.find_rows is .Closed)
     let hit = if finding { first_hit(app.search.hits, start) } else { app.search.hits.len() }
     let near: Vec<Sel> = []
@@ -401,6 +403,9 @@ priv fn App.draw_line(mut app: App, mut g: terminal.Grid, colors: Palette, look:
                 .Plain => if glyph.shape is .Dot { style } else { pen(ink, c.back) },
             }
         }
+        for place in mistakes {
+            if glyph.start >= place.from && glyph.start < place.to { style = terminal.style_full(c.red, c.back, terminal.ATTR_UNDERLINE) }
+        }
         if hit < app.search.hits.len() && app.search.hits[hit].from < glyph.end {
             style = if hit == app.search.hit { look.solid } else { pen(c.ink, c.hit) }
         }
@@ -413,6 +418,10 @@ priv fn App.draw_line(mut app: App, mut g: terminal.Grid, colors: Palette, look:
         app.draw_glyph(mut g, c, look, after, y, row.sub, style)
     }
     if look.active && caret == end { app.note_caret(look.places, after.row, after.col, y, row.sub) }
+    if app.buffers[b].fold_at(row.line) is .Some(fold) && y + after.row >= row.sub && y + after.row - row.sub < look.places.height {
+        let p = look.places
+        app.draw_fold(mut g, c, b, fold, p.text_x + less(after.col + 1, app.buffers[b].left), TEXT_Y + y + after.row - row.sub, p.text_x + p.text_width)
+    }
     rows
 }
 
@@ -436,14 +445,28 @@ priv fn App.selected_style(app: App, c: Palette, look: Look, near: Vec<Sel>, gly
     style
 }
 
-/// The line number, and the mark of a line that git has otherwise.
-priv fn App.draw_margin(app: App, mut g: terminal.Grid, c: Palette, look: Look, row: Row, y: u64, rows: u64) {
+/// The line number, the sign of a bookmark or else the mark of a line that git has otherwise, and the sign
+/// of a fold. A block that can be folded only shows its sign under the pointer.
+priv fn App.draw_margin(mut app: App, mut g: terminal.Grid, c: Palette, look: Look, row: Row, y: u64, rows: u64) {
     let p = look.places
     if row.sub == 0 && p.numbers > 0 {
         let number = "${row.line + 1}"
         let here = look.active && row.line == app.file().line_of(app.file().caret)
         let style = if here { bold(c.ink, c.back) } else { pen(c.dim, c.back) }
         put(mut g, p.x + p.numbers - number.len(), TEXT_Y + y, p.numbers, number, style)
+    }
+    let x = p.x + p.numbers
+    if row.sub == 0 {
+        let folded = app.buffers[look.tab].fold_at(row.line).is_some()
+        let hovered = app.hovered(p.x, TEXT_Y + y, p.numbers + 2)
+        if folded || (hovered && app.buffers[look.tab].block_at(row.line).is_some()) {
+            put(mut g, x + 1, TEXT_Y + y, 1, if folded { "▸" } else { "▾" }, pen(if hovered { c.ink } else { c.dim }, c.back))
+            app.zones.push(Zone { x: x + 1, y: TEXT_Y + y, width: 1, action: .Fold { tab: look.tab, line: row.line } })
+        }
+        if app.buffers[look.tab].bookmarks.contains(row.line) {
+            put(mut g, x, TEXT_Y + y, 1, "◆", pen(c.amber, c.back))
+            return
+        }
     }
     // A mark is beside every row of a wrapped line, but lines went missing below the last one.
     let (sign, color, first): (str, terminal.Color, u64) = match app.buffers[look.tab].mark_at(row.line) {
@@ -453,7 +476,7 @@ priv fn App.draw_margin(app: App, mut g: terminal.Grid, c: Palette, look: Look, 
         .Removed => ("▁", c.red, rows - 1),
     }
     for i in first..rows {
-        if y + i < p.height { put(mut g, p.x + p.numbers, TEXT_Y + y + i, 1, sign, pen(color, c.back)) }
+        if y + i < p.height { put(mut g, x, TEXT_Y + y + i, 1, sign, pen(color, c.back)) }
     }
 }
 
@@ -617,6 +640,13 @@ priv fn App.draw_prompt(mut app: App, mut g: terminal.Grid, c: Palette, wants: W
         .SaveAs => ("save ›", "type a path", "save"),
         .Rename => ("name ›", "type a name", "rename"),
         .Folder => ("find ›", "search all files in ${short_folder(app.root, app.home)}", if app.prompt.shown.is_empty() { "find" } else { "open" }),
+        .Command => ("do ›", "type a part of a command", "do it"),
+        .File => ("file ›", "type a part of a path", "open"),
+        .Recent => ("file ›", "type a part of a path", "open"),
+        .Symbol => ("to ›", "type a part of a name", "go"),
+        .Bookmark => ("mark ›", "type a part of a line", "go"),
+        .Snippet => ("add ›", "type a part of a name", "insert"),
+        .Encoding => ("as ›", "type a part of a name", "change"),
     }
     let x = less(app.cols, button_width(go, "Enter") + button_width("cancel", "Esc") + 3)
     let options = wants is .Folder && app.cols > 99
@@ -633,7 +663,10 @@ priv fn App.draw_prompt(mut app: App, mut g: terminal.Grid, c: Palette, wants: W
 priv fn App.draw_list(mut app: App, mut g: terminal.Grid, c: Palette) {
     let count = app.prompt.shown.len()
     let rows = std.num.min<u64>(count, app.list_room())
-    let wanted: u64 = if app.wants == .Some(.Folder) { 120 } else { LIST_WIDTH }
+    let wanted: u64 = match app.wants {
+        .Some(.Folder) | .Some(.File) | .Some(.Recent) | .Some(.Bookmark) => 120,
+        _ => LIST_WIDTH,
+    }
     let width = std.num.min<u64>(wanted, less(app.cols, 9))
     if rows == 0 || width < 8 { return }
     let x: u64 = 7
@@ -654,7 +687,15 @@ priv fn App.draw_list(mut app: App, mut g: terminal.Grid, c: Palette) {
         fill(mut g, x + 1, row, inner, style)
         let name = printable(app.prompt.shown[top + i].name)
         if app.prompt.shown[top + i].folder { name.push("/") }
-        let _ = terminal.put_str_fit(mut g, x + 2, row, less(inner, 2), name, style, ui.tokens.Cut.Right)
+        let note = printable(app.prompt.shown[top + i].note)
+        let room = less(inner, 2)
+        // A note is there as far as the name leaves room for it.
+        let space = less(room, name.str_width() + 2)
+        if !note.is_empty() && space > 0 {
+            let size = std.num.min<u64>(note.str_width(), space)
+            let _ = terminal.put_str_fit(mut g, x + 2 + room - size, row, size, note, pen(if picked { c.on_dim } else { c.dim }, back), ui.tokens.Cut.Right)
+        }
+        let _ = terminal.put_str_fit(mut g, x + 2, row, room, name, style, ui.tokens.Cut.Right)
         app.zones.push(Zone { x: x + 1, y: row, width: inner, action: .Pick { index: top + i } })
     }
 }
@@ -704,15 +745,21 @@ priv fn App.draw_bar(mut app: App, mut g: terminal.Grid, c: Palette) {
     let spot = "$line:$character"
     let spot_x = less(app.cols, spot.len() + 2)
     let changed = app.message.is_empty() && app.file().changed
-    let text = if !changed {
+    let recording = app.message.is_empty() && app.recorder.recording
+    let text = if recording {
+        "● recording"
+    } else if !changed {
         printable(app.message)
     } else if app.file().stale {
         "● changed, also on disk"
     } else {
         "● changed"
     }
-    let text_x = less(spot_x, text.str_width() + 2)
-    let limit = if text.is_empty() { spot_x } else { text_x }
+    // Only an encoding other than the usual one is worth a place here.
+    let encoding = if app.file().encoding is .Utf8 { "" } else { app.file().encoding.label() }
+    let code_x = if encoding.is_empty() { spot_x } else { less(spot_x, encoding.len() + 2) }
+    let text_x = less(code_x, text.str_width() + 2)
+    let limit = if text.is_empty() { code_x } else { text_x }
 
     let x: u64 = 1
     for (label, key, action) in app.bar_buttons() {
@@ -720,7 +767,9 @@ priv fn App.draw_bar(mut app: App, mut g: terminal.Grid, c: Palette) {
         if x + button_width(label, key) > limit { break }
         x += app.button(mut g, c, x, y, label, key, action) + 1
     }
-    put(mut g, text_x, y, less(spot_x, text_x + 2), text, pen(if changed { c.amber } else { c.ink }, c.back))
+    let ink = if recording { c.red } else if changed { c.amber } else { c.ink }
+    put(mut g, text_x, y, less(code_x, text_x + 2), text, pen(ink, c.back))
+    if !encoding.is_empty() { let _ = app.button(mut g, c, less(code_x, 1), y, encoding, "", .Run { command: .Encoding }) }
     let back = app.back_at(c, less(spot_x, 1), y, spot.len() + 2)
     fill(mut g, less(spot_x, 1), y, spot.len() + 2, pen(c.dim, back))
     put(mut g, spot_x, y, spot.len(), spot, pen(c.dim, back))
@@ -732,8 +781,16 @@ priv fn App.draw_bar(mut app: App, mut g: terminal.Grid, c: Palette) {
 priv fn App.draw_menu(mut app: App, mut g: terminal.Grid, c: Palette, menu: Menu) {
     let bottom = app.bottom()
     let items: Vec<Command> = match menu.kind {
-        .Text => [.Cut, .Copy, .Paste, .Find, .Duplicate, .Delete],
-        .Files => [.Open, .New, .SaveAs, .FindInFolder, .Tree, .Split, .Wrap, .GoTo, .Comment, .Settings],
+        .Text => if app.at_mistake() {
+            [.Spelling, .Cut, .Copy, .Paste, .Find, .Duplicate, .Delete]
+        } else {
+            [.Cut, .Copy, .Paste, .Find, .Duplicate, .Delete]
+        },
+        .Files => if app.file().is_markdown() {
+            [.Commands, .Open, .New, .SaveAs, .FindInFolder, .Tree, .Split, .Preview, .Wrap, .GoTo, .Comment, .Settings]
+        } else {
+            [.Commands, .Open, .New, .SaveAs, .FindInFolder, .Tree, .Split, .Wrap, .GoTo, .Comment, .Settings]
+        },
         .Node => [.New, .Rename, .Trash],
     }
     let height = items.len() + 2

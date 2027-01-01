@@ -1,0 +1,144 @@
+/// Snippets: short names that become longer text, with places to fill in.
+namespace nib
+
+/// Bytes `from..to` of the text.
+@derive(Copy, Eq, Show)
+pub struct Stretch { pub from: u64, pub to: u64 }
+
+/// The text of a snippet, and the places in it by their order. The cursor ends at the last one.
+pub struct Template { pub text: str, pub stops: Vec<Vec<Stretch>> }
+
+/// Reads `$1`, `${1:text}` and `$0`, which is where the cursor ends. `$$` is a plain `$`, and so is one
+/// without a number after it.
+pub fn Template.parse(source: str) -> Template {
+    let text = ""
+    // The number of each place, where 0 comes last.
+    let places: Vec<(u64, Stretch)> = []
+    let at: u64 = 0
+    while at < source.len() {
+        let next = std.bytes.find_byte(source, at, source.len(), '$')
+        text.push(source[at..next])
+        if next >= source.len() { break }
+        at = next + 1
+        if at < source.len() && source.byte(at) == '$' {
+            text.push("$$")
+            at += 1
+            continue
+        }
+        let .Some((number, inside, after)) = place_at(source, at) else {
+            text.push("$$")
+            continue
+        }
+        let from = text.len()
+        text.push(inside)
+        places.push((if number == 0 { std.u64.MAX } else { number }, Stretch { from, to: text.len() }))
+        at = after
+    }
+    if (places.find_index { place => place.0 == std.u64.MAX }).is_none() { places.push((std.u64.MAX, Stretch { from: text.len(), to: text.len() })) }
+    let numbers = [number for (number, _) in places]
+    numbers.sort()
+    numbers.dedup()
+    let stops: Vec<Vec<Stretch>> = []
+    for wanted in numbers {
+        let same: Vec<Stretch> = []
+        for (number, stretch) in places { if number == wanted { same.push(stretch) } }
+        stops.push(same)
+    }
+    Template { text, stops }
+}
+
+/// The place after a `$` at byte `at`: its number, the text it starts with, and where it ends.
+priv fn place_at(source: str, at: u64) -> Option<(u64, str, u64)> {
+    let braced = at < source.len() && source.byte(at) == '{'
+    let from = if braced { at + 1 } else { at }
+    let end = from
+    while end < source.len() && source.byte(end) >= '0' && source.byte(end) <= '9' { end += 1 }
+    let .Some(number) = (try std.num.parse_u64(source[from..end])).ok() else { return .None }
+    if !braced { return .Some((number, "", end)) }
+    let close = std.bytes.find_byte(source, end, source.len(), '}')
+    if close >= source.len() { return .None }
+    if close == end { return .Some((number, "", close + 1)) }
+    if source.byte(end) != ':' { return .None }
+    .Some((number, source[end + 1..close].clone(), close + 1))
+}
+
+/// Puts a snippet in the place of bytes `from..to` and goes to its first place. Its lines get the indent
+/// of this one, and its tabs become what this file indents with.
+pub fn Buffer.insert_snippet(mut b: Buffer, from: u64, to: u64, source: str, frame: Frame) {
+    b.single()
+    let start = b.line_start(b.line_of(from))
+    let end = start
+    while end < from && is_blank(b.text().byte(end)) { end += 1 }
+    let indent = b.text()[start..end].clone()
+    let template = Template.parse(source.replace("\t", b.indent_unit(frame)).replace("\n", "${b.line_break()}$indent"))
+    b.replace(from, to, template.text, .None)
+    let stops: Vec<Vec<Stretch>> = []
+    for same in template.stops { stops.push([Stretch { from: s.from + from, to: s.to + from } for s in same]) }
+    b.stops = stops
+    b.stop = 0
+    b.select_stop()
+}
+
+/// Selects the place the cursor is at now, in all its copies. At the last one the snippet is done.
+priv fn Buffer.select_stop(mut b: Buffer) {
+    let sels = [Sel { anchor: s.from, caret: s.to } for s in b.stops[b.stop]]
+    b.set_selections(sels, 0)
+    b.run = .None
+    if b.stop + 1 == b.stops.len() { b.stops.clear() }
+}
+
+/// Whether there are places left to fill in.
+pub fn Buffer.in_snippet(b: Buffer) -> bool { !b.stops.is_empty() }
+
+/// Goes to the next or the previous place. `false` when the cursor is not at a place of a snippet.
+pub fn Buffer.next_stop(mut b: Buffer, back: bool) -> bool {
+    if b.stops.is_empty() { return false }
+    let caret = b.caret
+    if (b.stops[b.stop].find_index { s => caret >= s.from && caret <= s.to }).is_none() {
+        b.stops.clear()
+        return false
+    }
+    b.stop = if back { less(b.stop, 1) } else { b.stop + 1 }
+    b.select_stop()
+    true
+}
+
+/// Keeps the places right after an edit. What is typed at the current one belongs to it, and an edit
+/// that runs over another one ends the snippet.
+pub fn Buffer.move_stops(mut b: Buffer, delta: ui.doc.EditDelta) {
+    let (at, end) = (delta.at, delta.at + delta.deleted_len)
+    for i in 0..b.stops.len() {
+        for j in 0..b.stops[i].len() {
+            let s = b.stops[i][j]
+            if i == b.stop && at >= s.from && end <= s.to {
+                b.stops[i][j].to = s.to + delta.inserted_len - delta.deleted_len
+            } else if end <= s.from {
+                b.stops[i][j] = Stretch { from: s.from + delta.inserted_len - delta.deleted_len, to: s.to + delta.inserted_len - delta.deleted_len }
+            } else if at < s.to {
+                b.stops.clear()
+                return
+            }
+        }
+    }
+}
+
+/// Puts the snippet in whose name is in front of the cursor. `false` when there is none.
+pub fn App.expand_snippet(mut app: App) -> bool {
+    let b = app.file()
+    if b.has_selection() || !b.others.is_empty() { return false }
+    let before = b.text()[b.line_start(b.line_of(b.caret))..b.caret].clone()
+    let to = b.caret
+    // The longest name counts.
+    let best: Option<Snippet> = .None
+    for snippet in app.config.snippets_for(b.name) {
+        let size = snippet.name.len()
+        if !before.ends_with(snippet.name) || (best is .Some(other) && other.name.len() >= size) { continue }
+        let from = before.len() - size
+        if from > 0 && is_word_at(before, from) && is_word_at(before, std.text.prev_grapheme(before, from)) { continue }
+        best = .Some(snippet.clone())
+    }
+    let .Some(snippet) = best else { return false }
+    let frame = app.frame()
+    app.edit() { b => b.insert_snippet(to - snippet.name.len(), to, snippet.text, frame) }
+    true
+}

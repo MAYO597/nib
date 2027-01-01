@@ -112,6 +112,10 @@ pub fn comment_marks(name: str, first_line: str) -> Option<(str, str)> {
     }
 }
 
+/// What the text is written in, as the colouring has it.
+pub fn Buffer.syntax(b: Buffer) -> Syntax { b.painters[0].syntax }
+pub fn Buffer.is_markdown(b: Buffer) -> bool { b.syntax() is .Markdown }
+
 /// Whether blanks at the end of a line mean something, as in Markdown, where two of them break the line.
 pub fn keeps_blanks(name: str) -> bool { language_of(name, "") == "markdown" }
 
@@ -143,23 +147,27 @@ pub fn Painter.line(mut p: Painter, line: str, mut out: Vec<Span>) {
 
 priv fn markdown_line(mut p: Painter, line: str, mut out: Vec<Span>) {
     let text = line.trim()
-    if text.starts_with("```") || text.starts_with("~~~") {
+    if is_fence(text) {
         p.fenced = !p.fenced
         return
     }
     if p.fenced { return }
     let whole = line.len()
-    if is_heading(line) {
+    if heading_level(line) > 0 {
         out.push(Span { start: 0, end: whole, weight: .Bold })
     } else if text.starts_with("- [x]") || text.starts_with("- [X]") || text.starts_with("* [x]") || text.starts_with("* [X]") {
         out.push(Span { start: 0, end: whole, weight: .Dim })
     }
 }
 
-priv fn is_heading(line: str) -> bool {
+/// Whether a Markdown line starts or ends a block of code.
+pub fn is_fence(line: str) -> bool { line.trim().starts_with("```") || line.trim().starts_with("~~~") }
+
+/// 1 to 6 for a Markdown heading, or 0.
+pub fn heading_level(line: str) -> u64 {
     let marks: u64 = 0
     while marks < line.len() && line.byte(marks) == '#' { marks += 1 }
-    marks >= 1 && marks <= 6 && (marks == line.len() || line.byte(marks) == ' ')
+    if marks <= 6 && (marks == line.len() || line.byte(marks) == ' ') { marks } else { 0 }
 }
 
 priv fn code_line(mut p: Painter, line: str, mut out: Vec<Span>) {

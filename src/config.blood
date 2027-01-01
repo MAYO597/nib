@@ -7,15 +7,16 @@ namespace nib
 pub enum Setting {
     Theme, CodeColors, Cursor, CursorBlink, CurrentLine, LineNumbers, ShowBlanks, Ruler
     Tab, Indent, Wrap, AutoClose, CleanOnSave
-    AutoSave, Start, HiddenFiles, Mouse, WheelLines, CursorMargin
+    Spell
+    AutoSave, Start, Recent, HiddenFiles, Mouse, WheelLines, CursorMargin
     Panel, PanelSide, PanelWidth
     /// A button in the bottom bar. The key says which one.
     Button
 }
 
-/// What a setting can be: on or off, one of the words it offers, or a number.
+/// What a setting can be: on or off, one of the words it offers, a language, or a number.
 @derive(Copy, Eq, Show)
-pub enum ValueKind { Flag, Word, Number { least: u64, most: u64 } }
+pub enum ValueKind { Flag, Word, Language, Number { least: u64, most: u64 } }
 
 /// Where a setting is on the settings page.
 @derive(Copy, Eq, Show)
@@ -47,7 +48,9 @@ priv struct Tint { theme: Theme, name: str, color: u32 }
 /// What a shortcut can do.
 @derive(Copy, Eq, Show)
 pub enum Command { Save, Find, Replace, Undo, Redo, Files, Cut, Copy, Paste, Duplicate, Delete, SelectAll, Quit, Open, New, SaveAs, GoTo, Comment,
-    SelectNext, FindInFolder, Bracket, Wrap, Tree, Complete, Split, OtherSide, Rename, Trash, Settings }
+    SelectNext, FindInFolder, Bracket, Wrap, Tree, Complete, Split, OtherSide, Rename, Trash, Settings,
+    Commands, GoToFile, Recent, Symbols, Bookmark, NextBookmark, Bookmarks, Fold, FoldAll, Columns, Sort, Upper, Lower, Join,
+    Snippets, Record, Play, Spelling, Encoding, Preview }
 
 /// A key with its modifiers. `code` is 0 when a command has no shortcut.
 @derive(Copy, Eq, Show)
@@ -87,6 +90,26 @@ pub fn Command.label(c: Command) -> str {
         .Rename => "Rename",
         .Trash => "Move to trash",
         .Settings => "Settings",
+        .Commands => "All commands",
+        .GoToFile => "Go to file",
+        .Recent => "Recent files",
+        .Symbols => "Go to function, heading",
+        .Bookmark => "Set or clear bookmark",
+        .NextBookmark => "Next bookmark",
+        .Bookmarks => "Bookmarks",
+        .Fold => "Fold or open block",
+        .FoldAll => "Fold or open all",
+        .Columns => "Select as columns",
+        .Sort => "Sort lines",
+        .Upper => "Upper case",
+        .Lower => "Lower case",
+        .Join => "Join lines",
+        .Snippets => "Snippets",
+        .Record => "Record keys",
+        .Play => "Play recorded keys",
+        .Spelling => "Fix spelling",
+        .Encoding => "Encoding",
+        .Preview => "Markdown preview",
     }
 }
 
@@ -95,9 +118,13 @@ pub struct Config {
     priv own: Vec<Own> = []
     priv tints: Vec<Tint> = []
     priv keys: Vec<Binding>
+    priv snippets: Vec<Snippet> = []
     /// The first mistake found in the file, or `""`.
     pub problem: str = ""
 }
+
+/// A text that Tab puts in the place of `name`, in files of the kind `file`, or in all when that is `""`.
+pub struct Snippet { pub file: str, pub name: str, pub text: str }
 
 /// How nib shows and edits one file, by the settings for its kind.
 @derive(Copy)
@@ -116,6 +143,11 @@ priv fn flag(setting: Setting, part: Part, key: str, label: str, value: bool) ->
 priv fn word(setting: Setting, part: Part, key: str, label: str, move offers: Vec<str>) -> Spec {
     let value = offers[0].clone()
     Spec { setting, part, key: key.clone(), label: label.clone(), kind: .Word, offers, value }
+}
+
+/// A language to check spelling in, which has the name of its dictionary.
+priv fn language(setting: Setting, part: Part, key: str, label: str, move offers: Vec<str>) -> Spec {
+    Spec { kind: .Language, ..word(setting, part, key, label, offers) }
 }
 
 priv fn number(setting: Setting, part: Part, key: str, label: str, least: u64, most: u64, value: u64) -> Spec {
@@ -140,8 +172,10 @@ priv fn standard_specs() -> Vec<Spec> {
         Spec { per_file: true, ..flag(.Wrap, .Editing, "wrap", "Wrap long lines", false) },
         Spec { per_file: true, ..flag(.AutoClose, .Editing, "auto_close", "Close brackets, quotes", false) },
         Spec { per_file: true, ..flag(.CleanOnSave, .Editing, "clean_on_save", "Clean up when saving", false) },
+        Spec { per_file: true, ..language(.Spell, .Editing, "spell", "Check spelling", ["off", "en_US", "en_GB", "nl_NL", "de_DE", "fr_FR", "es_ES"]) },
         word(.AutoSave, .Files, "auto_save", "Save by itself", ["off", "pause", "leave"]),
         Spec { later: true, ..word(.Start, .Files, "start", "Start with", ["files", "empty", "last"]) },
+        flag(.Recent, .Files, "recent", "Remember recent files", true),
         flag(.HiddenFiles, .Files, "hidden_files", "Show hidden files", false),
         Spec { later: true, ..flag(.Mouse, .Screen, "mouse", "Mouse", true) },
         number(.WheelLines, .Screen, "wheel_lines", "Lines per wheel step", 1, 20, 3),
@@ -150,7 +184,8 @@ priv fn standard_specs() -> Vec<Spec> {
         word(.PanelSide, .Screen, "panel_side", "Files panel side", ["left", "right"]),
         number(.PanelWidth, .Screen, "panel_width", "Files panel width", 17, 60, 21),
         button("save", true), button("open", false), button("find", true), button("undo", true), button("redo", false),
-        button("files", true), button("split", false), button("settings", false), button("theme", true),
+        button("files", true), button("split", false), button("settings", false),
+        button("commands", false), button("theme", true),
     ]
 }
 
@@ -161,6 +196,14 @@ priv fn ctrl(command: Command, name: str, key: u32) -> Binding {
 priv fn alt(command: Command, name: str, key: u32) -> Binding {
     Binding { command, name: name.clone(), chord: Chord { code: key, mods: terminal.MOD_ALT } }
 }
+
+/// A function key, F1 to F12.
+priv fn function(command: Command, name: str, number: u32) -> Binding {
+    Binding { command, name: name.clone(), chord: Chord { code: terminal.KEY_F1 + number - 1, mods: 0 } }
+}
+
+/// A command without a key. The settings can give it one.
+priv fn keyless(command: Command, name: str) -> Binding { Binding { command, name: name.clone(), chord: Chord { code: 0, mods: 0 } } }
 
 pub fn Config.standard() -> Config {
     Config {
@@ -177,11 +220,15 @@ pub fn Config.standard() -> Config {
             ctrl(.SelectNext, "select_next", 'e'), ctrl(.Bracket, "bracket", ']'),
             ctrl(.Complete, "complete", ' '), ctrl(.Split, "split", '\\'),
             alt(.FindInFolder, "find_in_folder", 'f'), alt(.Wrap, "toggle_wrap", 'z'), alt(.Tree, "tree", 'b'),
-            Binding { command: .OtherSide, name: "other_side", chord: Chord { code: terminal.KEY_F1 + 5, mods: 0 } },
-            Binding { command: .Rename, name: "rename", chord: Chord { code: terminal.KEY_F1 + 1, mods: 0 } },
-            alt(.Settings, "settings", ','),
+            function(.OtherSide, "other_side", 6), function(.Rename, "rename", 2), alt(.Settings, "settings", ','),
             // Nothing is thrown away by a slip of the finger.
-            Binding { command: .Trash, name: "trash", chord: Chord { code: 0, mods: 0 } },
+            keyless(.Trash, "trash"),
+            function(.Commands, "commands", 1), ctrl(.GoToFile, "go_to_file", 'p'), alt(.Recent, "recent", 'o'),
+            ctrl(.Symbols, "symbols", 't'), alt(.Bookmark, "bookmark", 'm'), alt(.NextBookmark, "next_bookmark", 'n'),
+            keyless(.Bookmarks, "bookmarks"), alt(.Fold, "fold", '-'), alt(.FoldAll, "fold_all", '='),
+            keyless(.Columns, "columns"), keyless(.Sort, "sort"), alt(.Upper, "upper", 'u'), alt(.Lower, "lower", 'l'),
+            alt(.Join, "join", 'j'), keyless(.Snippets, "snippets"), function(.Record, "record", 3), function(.Play, "play", 4),
+            function(.Spelling, "spelling", 7), keyless(.Encoding, "encoding"), alt(.Preview, "preview", 'p'),
         ],
     }
 }
@@ -228,6 +275,15 @@ pub fn Config.own_value(c: Config, setting: Setting, kind: str) -> Option<str> {
 pub fn Config.is_on(c: Config, setting: Setting) -> bool { c.value(setting) == "true" }
 pub fn Config.number(c: Config, setting: Setting) -> u64 { std.num.parse_u64(c.value(setting)) ?? 0 }
 
+/// The snippets for the file called `name`, those for its kind first.
+pub fn Config.snippets_for(c: Config, name: str) -> Vec<Snippet> {
+    let found: Vec<Snippet> = []
+    for kind in [file_kind(name), ""] {
+        for snippet in c.snippets { if snippet.file == kind { found.push(snippet.clone()) } }
+    }
+    found
+}
+
 /// The command whose shortcut has the name `name` in the file.
 pub fn Config.named(c: Config, name: str) -> Option<Command> {
     for binding in c.keys { if binding.name == name { return .Some(binding.command) } }
@@ -264,22 +320,31 @@ pub fn Config.tint(c: Config, theme: Theme, name: str) -> Option<u32> {
 }
 
 /// A value as the settings file has it.
-pub fn Spec.raw(s: Spec, value: str) -> str { if s.kind is .Word { toml.format_toml_string(value) } else { value.clone() } }
+pub fn Spec.raw(s: Spec, value: str) -> str { if s.kind is .Word | .Language { toml.format_toml_string(value) } else { value.clone() } }
 
 /// The value in the file, or `None` when this setting cannot be that.
 pub fn Spec.read(s: Spec, value: toml.Value) -> Option<str> {
     match value {
         toml.Value.Bool { v } if s.kind is .Flag => .Some(if v { "true" } else { "false" }),
         toml.Value.Str { v } if s.kind is .Word && s.offers.contains(v) => .Some(v.clone()),
+        toml.Value.Str { v } if s.kind is .Language && is_language(v) => .Some(v.clone()),
         toml.Value.Int { v } => if s.kind is .Number { least, most } && v >= least.to_i64() && v <= most.to_i64() { .Some("$v") } else { .None },
         _ => .None,
     }
+}
+
+/// Whether `name` can be the name of a dictionary, or of several with commas in between.
+priv fn is_language(name: str) -> bool {
+    if name.is_empty() || !std.text.is_ascii_alpha(name.byte(0)) { return false }
+    for i in 0..name.len() { if !(std.text.is_ascii_alnum(name.byte(i)) || name.byte(i) is '_' | '-' | ',') { return false } }
+    true
 }
 
 /// What is wrong with a value that `read` refused.
 priv fn Spec.wants(s: Spec) -> str {
     match s.kind {
         .Flag => "${s.key} is true or false",
+        .Language => "${s.key} is off or a language such as en_US",
         .Number { least, most } => "${s.key} is a number from $least to $most",
         .Word => {
             let last = s.offers.len() - 1
@@ -297,12 +362,13 @@ pub fn Config.set(mut c: Config, key: str, value: toml.Value) {
                 "keys" => c.bind(entry.key, entry.value),
                 "files" => c.set_own(entry.key, entry.value),
                 "colors" => c.set_tints(entry.key, entry.value),
+                "snippets" => c.set_snippets(entry.key, entry.value),
                 _ => c.set("$key.${entry.key}", entry.value),
             }
         }
         return
     }
-    if key is "keys" | "files" | "colors" | "buttons" { return c.complain("$key is a [$key] section") }
+    if key is "keys" | "files" | "colors" | "buttons" | "snippets" { return c.complain("$key is a [$key] section") }
     let .Some(i) = c.spec_at(key) else { return c.complain("unknown setting $key") }
     if c.specs[i].read(value) is .Some(read) { c.specs[i].value = read } else { c.complain(c.specs[i].wants()) }
 }
@@ -323,6 +389,21 @@ priv fn Config.set_own(mut c: Config, name: str, value: toml.Value) {
         } else {
             c.complain("files.$name: ${c.specs[i].wants()}")
         }
+    }
+}
+
+/// Reads a line of `[snippets]`, or `[snippets.NAME]` with those for one kind of file.
+priv fn Config.set_snippets(mut c: Config, key: str, value: toml.Value) {
+    match value {
+        toml.Value.Str { v } => c.snippets.push(Snippet { file: "", name: key.clone(), text: v.clone() }),
+        toml.Value.Table { entries } => for entry in entries {
+            if entry.value is toml.Value.Str { v } {
+                c.snippets.push(Snippet { file: std.text.ascii_lower_str(key), name: entry.key.clone(), text: v.clone() })
+            } else {
+                c.complain("snippets.$key.${entry.key} is a text")
+            }
+        },
+        _ => c.complain("snippets.$key is a text"),
     }
 }
 
@@ -416,7 +497,7 @@ pub fn Config.command(c: Config, chord: Chord) -> Option<Command> {
     .None
 }
 
-/// A shortcut as the bottom bar and the menu show it: `^S`, or `alt+s`.
+/// A shortcut as the bottom bar and the menus show it: `^S`, or `alt+s`.
 pub fn Config.hint(c: Config, command: Command) -> str {
     for binding in c.keys {
         if binding.command == command { return binding.chord.show_short() }
@@ -424,7 +505,7 @@ pub fn Config.hint(c: Config, command: Command) -> str {
     ""
 }
 
-priv fn Chord.show_short(c: Chord) -> str {
+pub fn Chord.show_short(c: Chord) -> str {
     if c.mods == terminal.MOD_CTRL && c.code != 0 { "^${std.text.ascii_upper_str(c.key_name())}" } else { c.spell() }
 }
 

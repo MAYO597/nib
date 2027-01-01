@@ -310,7 +310,7 @@ priv fn App.write_setting(mut app: App, path: str, raw: Option<str>) -> bool nee
         return false
     }
     let old = match open_file(file) {
-        .Text { text } => text,
+        .Text { text, .. } => text,
         .New => "",
         .Refused { why } => {
             if why != NO_FOLDER {
@@ -347,6 +347,7 @@ priv fn App.write_setting(mut app: App, path: str, raw: Option<str>) -> bool nee
     if path == "theme" { app.flipped = false }
     app.follow_theme()
     app.grow_tree()
+    if !app.config.is_on(.Recent) && app.memory is .Some(r) { r.forget_recent() }
     if app.tab_of(file).is_some() { app.check_disk() }
     app.follow_cursor()
     true

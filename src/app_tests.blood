@@ -216,11 +216,13 @@ test "control characters in names and text never reach the screen" {
 }
 
 test "any size and any input is safe" (seed: u64) {
-    provide { std.sys.MemFs, Clipboard.Absent } {
+    provide { std.sys.MemFs, Clipboard.Absent, Speller.Four } {
         let r = std.rand.seeded(seed)
         std.sys.Fs.make_dir_all("/h/labs/a folder")?
         for i in 0..12 { std.sys.write_text("/h/labs/file $i", "text $i")? }
         let app = three_files()
+        app.buffers[1] = Buffer.new("/h/labs/notes.md", "notes.md", "~/labs", "# box1\n\ntext *and* `more` text\n\n## two\n- a\n  - b\n\n> q\n\n| a | b |\n|--|--|\n| 1 | 2 |\n")
+        app.config.snippets = [Snippet { file: "", name: "a", text: "f($${1:x}, $$2)\n\t$$1$$0" }]
         app.memory = .Some(Memory { folder: "/h/state/nib", pid: 7 })
         app.wrap_now = .Some(seed % 2 == 1)
         // Any settings at all.
@@ -246,12 +248,18 @@ test "any size and any input is safe" (seed: u64) {
             app.now += r.below(300_000_000)
             let _ = app.tend_files()
             app.tend_session()
-            match r.below(9) {
+            let _ = app.tend_spelling()
+            match r.below(11) {
+                9 => {
+                    let command = app.config.keys[r.below(app.config.keys.len())].command
+                    app.run(command)
+                },
+                10 => app.key(keys[r.below(4)], terminal.MOD_ALT | terminal.MOD_SHIFT),
                 7 => app.key(alts.byte(r.below(alts.len())).to_u32(), terminal.MOD_ALT),
                 8 => app.run([Command.Rename, .Trash, .OtherSide, .Split, .Tree, .Complete][r.below(6)]),
                 0 => app.resize(1 + r.below(130), 1 + r.below(40)),
                 1 => press_ctrl(mut app, chords.byte(r.below(chords.len())).to_u32()),
-                2 => app.mouse(r.below(8).to_u8(), (r.below(2) * 2).to_u8(), r.below(130), r.below(40)),
+                2 => app.mouse(r.below(8).to_u8(), (r.below(2) * 2).to_u8(), r.below(130), r.below(40), if r.below(4) == 0 { terminal.MOD_ALT } else { 0 }),
                 6 => app.key(keys[r.below(20)], [terminal.MOD_CTRL, terminal.MOD_ALT][r.below(2)]),
                 3 => app.paste("x\ty\r\nlong long long line 漢字漢字漢字\u{1b}"),
                 _ => app.key(keys[r.below(20)], r.below(2).to_u8()),
@@ -259,7 +267,11 @@ test "any size and any input is safe" (seed: u64) {
             let g = terminal.new_grid(app.cols, app.rows)
             app.draw(mut g)
             let b = app.current
-            assert app.buffers[b].caret <= app.buffers[b].len()
+            for sel in app.buffers[b].selections().0 { assert sel.end() <= app.buffers[b].len() }
+            for fold in app.buffers[b].folds { assert fold.head < fold.last && fold.last < app.buffers[b].line_count() }
+            for line in app.buffers[b].bookmarks { assert line < app.buffers[b].line_count() }
+            assert app.buffers[b].hidden_by(app.buffers[b].top.line).is_none()
+            assert app.buffers[b].hidden_by(app.buffers[b].line_of(app.buffers[b].caret)).is_none()
             assert app.focus is .Text || !(app.find_rows is .Closed)
             assert app.other != .Some(b) && (app.other ?? 0) < app.buffers.len()
         }

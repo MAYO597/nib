@@ -21,6 +21,9 @@ pub struct Buffer {
     pub folder: str
     /// The text as it is on disk.
     priv saved: str
+    /// How the text is written to disk, and how it is there now.
+    pub encoding: Encoding
+    priv saved_encoding: Encoding
     priv doc: ui.doc.Document
     priv starts: Vec<u64>
     /// `painters[i]` is the colouring state at the start of line `i`, for the lines seen so far.
@@ -36,6 +39,13 @@ pub struct Buffer {
     priv goal: Option<u64> = .None
     pub top: Row = Row { line: 0, sub: 0 }
     pub left: u64 = 0
+    /// Lines that are folded away, in order and never one in another, and the lines with a bookmark.
+    pub folds: Vec<Fold> = []
+    pub bookmarks: Vec<u64> = []
+    /// The places that Tab goes to in a snippet, by their order, and the one the cursor is at. Places
+    /// with the same number are filled in together.
+    priv stops: Vec<Vec<Stretch>> = []
+    priv stop: u64 = 0
     priv undo: Vec<Step> = []
     priv redo: Vec<Step> = []
     priv run: Run = .None
@@ -60,14 +70,26 @@ pub struct Buffer {
 
 priv const HISTORY: ui.doc.HistoryLimit = ui.doc.HistoryLimit { edits: 100_000, bytes: 268_435_456 }
 
-pub fn Buffer.new(path: str, name: str, folder: str, text: str) -> Buffer {
+pub fn Buffer.new(path: str, name: str, folder: str, text: str, encoding: Encoding = .Utf8) -> Buffer {
     let b = Buffer {
+        encoding, saved_encoding: encoding,
         path: path.clone(), name: name.clone(), folder: folder.clone(), saved: text.clone(),
-        doc: ui.doc.Document.new(text.clone(), HISTORY), starts: [0], painters: [],
+        doc: ui.doc.Document.new(text.clone(), HISTORY), starts: line_starts(text), painters: [],
     }
-    b.index_from(0)
     b.painters.push(Painter.for_file(name, b.line_text(0)))
     b
+}
+
+/// Where each line of `text` starts.
+pub fn line_starts(text: str) -> Vec<u64> {
+    let starts: Vec<u64> = [0]
+    let at: u64 = 0
+    loop {
+        let found = std.bytes.find_byte(text, at, text.len(), '\n')
+        if found >= text.len() { return starts }
+        at = found + 1
+        starts.push(at)
+    }
 }
 
 /// The empty text nib starts with, which has no file.
@@ -90,7 +112,7 @@ pub fn Buffer.line_end(b: Buffer, line: u64) -> u64 {
 }
 
 /// Where `line` ends, after its line break.
-priv fn Buffer.line_stop(b: Buffer, line: u64) -> u64 {
+pub fn Buffer.line_stop(b: Buffer, line: u64) -> u64 {
     if line + 1 < b.starts.len() { b.starts[line + 1] } else { b.doc.len() }
 }
 
@@ -121,19 +143,29 @@ pub fn Buffer.position(b: Buffer) -> (u64, u64) {
     (line + 1, character)
 }
 
-/// Finds the line starts again from `line` on, and forgets colouring that may have changed.
-priv fn Buffer.index_from(mut b: Buffer, line: u64) {
-    b.starts.truncate(line + 1)
-    if b.painters.len() > line + 1 { b.painters.truncate(line + 1) }
-    let size = b.doc.len()
-    let at = b.starts[line]
-    while at < size {
-        let found = std.bytes.find_byte(b.doc.text(), at, size, '\n')
-        if found >= size { break }
-        b.starts.push(found + 1)
+/// Brings the line starts up to date after `delta`, and moves along what belongs to a line or a place.
+priv fn Buffer.follow(mut b: Buffer, delta: ui.doc.EditDelta) {
+    let first = b.line_of(delta.at)
+    let last = b.line_of(delta.at + delta.deleted_len)
+    let in_front = delta.at == b.starts[first]
+    let rest = b.starts.slice(last + 1, b.starts.len())
+    b.starts.truncate(first + 1)
+    // Colouring from there on may have changed.
+    if b.painters.len() > first + 1 { b.painters.truncate(first + 1) }
+    let at = delta.at
+    let end = delta.at + delta.inserted_len
+    loop {
+        let found = std.bytes.find_byte(b.doc.text(), at, end, '\n')
+        if found >= end { break }
         at = found + 1
+        b.starts.push(at)
     }
+    b.move_pins(LineEdit { first, last, now: b.starts.len() - 1, in_front })
+    for start in rest { b.starts.push(start + delta.inserted_len - delta.deleted_len) }
+    b.move_stops(delta)
 }
+
+priv fn Buffer.note_change(mut b: Buffer) { b.changed = b.encoding != b.saved_encoding || b.doc.text() != b.saved }
 
 /// The colouring of `line`.
 pub fn Buffer.paint(mut b: Buffer, line: u64, mut out: Vec<Span>) {
@@ -182,7 +214,6 @@ pub fn Buffer.select(mut b: Buffer, from: u64, to: u64) {
 /// that follow each other are undone together.
 pub fn Buffer.replace(mut b: Buffer, from: u64, to: u64, text: str, run: Run) {
     let before = Step { edits: 1, anchor: b.anchor, caret: b.caret, others: b.others.clone() }
-    let line = b.line_of(from)
     let edit = ui.doc.Edit.Replace { selection: ui.doc.Selection { anchor: from, caret: to }, text: text.clone() }
     let rev = b.doc.rev()
     let .Some(delta) = b.doc.apply(rev, edit) else {
@@ -198,15 +229,10 @@ pub fn Buffer.replace(mut b: Buffer, from: u64, to: u64, text: str, run: Run) {
     } else {
         b.undo.push(before)
     }
-    b.settle(std.num.min<u64>(line, b.line_of(delta.at)))
+    b.follow(delta)
+    b.note_change()
     b.move_to(b.doc.last_caret() ?? delta.at + delta.inserted_len, false)
     b.run = run
-}
-
-/// After the text changed from `line` on.
-pub fn Buffer.settle(mut b: Buffer, line: u64) {
-    b.index_from(line)
-    b.changed = b.doc.text() != b.saved
 }
 
 pub fn Buffer.insert(mut b: Buffer, text: str, run: Run) {
@@ -236,109 +262,6 @@ pub fn Buffer.new_line(mut b: Buffer) {
 }
 
 pub fn is_blank(byte: u8) -> bool { byte == ' ' || byte == '\t' }
-
-/// Whether an indent in this text is a tab. Text without any indent yet goes by the settings.
-priv fn Buffer.uses_tabs(b: Buffer, frame: Frame) -> bool {
-    let text = b.doc.text()
-    if text.starts_with("\t") || text.contains("\n\t") { return true }
-    frame.tabs && !text.starts_with("  ") && !text.contains("\n  ")
-}
-
-/// Inserts a tab in text that indents with tabs, else spaces up to the next tab stop.
-pub fn Buffer.indent(mut b: Buffer, frame: Frame) {
-    if b.uses_tabs(frame) {
-        b.insert("\t", .Typing)
-        return
-    }
-    let (from, _) = b.selection()
-    let col = b.place_of(from, Frame { wrap: false, ..frame }).1
-    let spaces = ""
-    for _ in 0..(frame.tab - col % frame.tab) { spaces.push(" ") }
-    b.insert(spaces, .Typing)
-}
-
-/// The first and last line the selection touches. A selection that ends at the start of a line does
-/// not touch that line.
-priv fn Buffer.touched(b: Buffer) -> (u64, u64) {
-    let (from, to) = b.selection()
-    let first = b.line_of(from)
-    let last = b.line_of(to)
-    if last > first && to == b.starts[last] { last -= 1 }
-    (first, last)
-}
-
-/// Moves the lines the selection touches one tab stop to the right. Empty lines stay empty.
-pub fn Buffer.indent_lines(mut b: Buffer, frame: Frame) {
-    let unit = ""
-    if b.uses_tabs(frame) { unit.push("\t") } else { for _ in 0..frame.tab { unit.push(" ") } }
-    let (first, last) = b.touched()
-    let patches: Vec<Patch> = []
-    for line in first..=last {
-        if b.line_end(line) > b.starts[line] { patches.push(Patch { at: b.starts[line], cut: 0, text: unit.clone() }) }
-    }
-    b.rewrite(patches)
-}
-
-/// Moves the lines the selection touches one tab stop to the left, as far as they are indented.
-pub fn Buffer.outdent_lines(mut b: Buffer, frame: Frame) {
-    let (first, last) = b.touched()
-    let patches: Vec<Patch> = []
-    for line in first..=last {
-        let start = b.starts[line]
-        let stop = b.line_end(line)
-        let cut: u64 = 0
-        if stop > start && b.doc.text().byte(start) == '\t' {
-            cut = 1
-        } else {
-            while cut < frame.tab && start + cut < stop && b.doc.text().byte(start + cut) == ' ' { cut += 1 }
-        }
-        if cut > 0 { patches.push(Patch { at: start, cut, text: "" }) }
-    }
-    b.rewrite(patches)
-}
-
-/// Turns the lines the selection touches into comments between `open` and `close`, or back when
-/// all of them are. Blank lines are left alone.
-pub fn Buffer.toggle_comment(mut b: Buffer, open: str, close: str) {
-    let (first, last) = b.touched()
-    let mark = open.trim().clone()
-    let end_mark = close.trim().clone()
-    let lines: Vec<(u64, u64)> = []
-    let indent = std.u64.MAX
-    let all = true
-    for line in first..=last {
-        let from = b.starts[line]
-        let to = b.line_end(line)
-        while to > from && is_blank(b.doc.text().byte(to - 1)) { to -= 1 }
-        while from < to && is_blank(b.doc.text().byte(from)) { from += 1 }
-        if from == to { continue }
-        indent = std.num.min<u64>(indent, from - b.starts[line])
-        let marked = to - from >= mark.len() + end_mark.len()
-            && b.doc.text()[from..to].starts_with(mark) && b.doc.text()[from..to].ends_with(end_mark)
-        if !marked { all = false }
-        lines.push((from, to))
-    }
-    let patches: Vec<Patch> = []
-    for (from, to) in lines {
-        if !all {
-            patches.push(Patch { at: b.starts[b.line_of(from)] + indent, cut: 0, text: open.clone() })
-            if !close.is_empty() { patches.push(Patch { at: to, cut: 0, text: close.clone() }) }
-            continue
-        }
-        let inner = from + mark.len()
-        let stop = to - end_mark.len()
-        if inner < stop && b.doc.text().byte(inner) == ' ' { inner += 1 }
-        patches.push(Patch { at: from, cut: inner - from, text: "" })
-        if close.is_empty() { continue }
-        if stop > inner && b.doc.text().byte(stop - 1) == ' ' { stop -= 1 }
-        patches.push(Patch { at: stop, cut: to - stop, text: "" })
-    }
-    // Without a selection the cursor stays with the text after it, not in front of the mark.
-    let caret = b.caret
-    let push = !all && !b.has_selection() && !patches.is_empty() && patches[0].at == caret
-    b.rewrite(patches)
-    if push { b.move_to(caret + open.len(), false) }
-}
 
 /// One change of several: `cut` bytes at `at` make way for `text`.
 pub struct Patch { pub at: u64, pub cut: u64, pub text: str }
@@ -370,35 +293,6 @@ pub fn Buffer.rewrite(mut b: Buffer, patches: Vec<Patch>) {
     }
     b.replace(from, at, out, .None)
     b.select(anchor, caret)
-}
-
-/// Swaps the lines the selection touches with the line above or below them.
-pub fn Buffer.move_lines(mut b: Buffer, down: bool) {
-    let (first, last) = b.touched()
-    let count = b.starts.len()
-    // The empty line after the last line break is not a line to swap with.
-    let real = if count > 1 && b.starts[count - 1] == b.doc.len() { count - 1 } else { count }
-    if last >= real || (down && last + 1 >= real) || (!down && first == 0) { return }
-    let top = if down { first } else { first - 1 }
-    let middle = if down { last + 1 } else { first }
-    let bottom = if down { last + 1 } else { last }
-    let (anchor, caret) = (b.anchor, b.caret)
-    let from = b.starts[top]
-    let to = b.line_end(bottom)
-    let out = ""
-    out.push(b.doc.text()[b.starts[middle]..to])
-    let moved = out.len()
-    let gap = b.starts[middle] - b.line_end(middle - 1)
-    out.push(b.doc.text()[b.line_end(middle - 1)..b.starts[middle]])
-    out.push(b.doc.text()[from..b.line_end(middle - 1)])
-    let other = if down { moved + gap } else { b.starts[middle] - from }
-    b.replace(from, to, out, .None)
-    let size = b.doc.len()
-    if down {
-        b.select(std.num.min<u64>(anchor + other, size), std.num.min<u64>(caret + other, size))
-    } else {
-        b.select(anchor - other, caret - other)
-    }
 }
 
 /// Makes `text` the whole text, as one undo step that only touches what differs. The cursor stays
@@ -476,12 +370,6 @@ pub fn Buffer.erase_word_forward(mut b: Buffer) {
     b.replace(from, to, "", .None)
 }
 
-/// The bytes of the lines the selection touches, with the last line break.
-priv fn Buffer.whole_lines(b: Buffer) -> (u64, u64) {
-    let (from, to) = b.selection()
-    (b.starts[b.line_of(from)], b.line_stop(b.line_of(to)))
-}
-
 /// What Cut and Copy take: the selection, or the whole line when nothing is selected. Of several
 /// selections each gets a line.
 pub fn Buffer.copied_text(b: Buffer) -> str {
@@ -510,23 +398,6 @@ pub fn Buffer.cut(mut b: Buffer) {
     }
 }
 
-pub fn Buffer.delete_lines(mut b: Buffer) {
-    let (from, to) = b.whole_lines()
-    b.replace(from, to, "", .None)
-}
-
-/// Copies the lines the selection touches below themselves, with the cursor at the copy's start.
-pub fn Buffer.duplicate_lines(mut b: Buffer) {
-    let (from, to) = b.selection()
-    let start = b.starts[b.line_of(from)]
-    let end = b.line_end(b.line_of(to))
-    let copy = b.line_break()
-    let gap = copy.len()
-    copy.push(b.doc.text()[start..end])
-    b.replace(end, end, copy, .None)
-    b.move_to(end + gap, false)
-}
-
 pub fn Buffer.undo(mut b: Buffer) -> bool {
     let .Some(step) = (try b.undo.pop()).ok() else { return false }
     if !b.replay(step.edits, .Undo) { return false }
@@ -547,22 +418,22 @@ pub fn Buffer.redo(mut b: Buffer) -> bool {
 
 /// Replays `edits` edits; `false` when the history no longer holds any.
 priv fn Buffer.replay(mut b: Buffer, edits: u64, edit: ui.doc.Edit) -> bool {
-    let line = b.starts.len() - 1
     let done: u64 = 0
     while done < edits {
         let rev = b.doc.rev()
         let .Some(delta) = b.doc.apply(rev, edit) else { break }
-        line = std.num.min<u64>(line, b.line_of(delta.at))
+        b.follow(delta)
         done += 1
     }
-    if done == 0 { return false }
-    b.settle(line)
-    true
+    b.stops.clear()
+    b.note_change()
+    done > 0
 }
 
 /// The text is now on disk.
 pub fn Buffer.mark_saved(mut b: Buffer) {
     b.saved = b.doc.to_str()
+    b.saved_encoding = b.encoding
     b.changed = false
     b.stale = false
     b.run = .None
@@ -581,9 +452,22 @@ pub fn Buffer.rename(mut b: Buffer, path: str, name: str, folder: str) {
 /// Whether `text` is what nib last read from or wrote to the file.
 pub fn Buffer.was_saved_as(b: Buffer, text: str) -> bool { b.saved == text }
 
+/// Whether the file is still as nib left it.
+pub fn Buffer.is_on_disk(b: Buffer, text: str, encoding: Encoding) -> bool { b.saved == text && b.saved_encoding == encoding }
+
+/// The text as the file has to have it, or the first character that its encoding does not have.
+pub fn Buffer.bytes(b: Buffer) -> Result<Vec<u8>, str> { b.encoding.encode(b.doc.text()) }
+
+/// The file is written in `encoding` from the next time it is saved.
+pub fn Buffer.set_encoding(mut b: Buffer, encoding: Encoding) {
+    b.encoding = encoding
+    b.note_change()
+}
+
 /// Takes over `text`, which another program wrote to the file. Undo gives the old text back.
-pub fn Buffer.reload(mut b: Buffer, text: str) {
+pub fn Buffer.reload(mut b: Buffer, text: str, encoding: Encoding) {
     b.become(text)
+    b.encoding = encoding
     b.mark_saved()
 }
 
@@ -594,7 +478,7 @@ pub fn Buffer.go_left(mut b: Buffer, extend: bool) {
     if b.has_selection() && !extend {
         b.move_to(from, false)
     } else if b.caret > 0 {
-        b.move_to(std.text.prev_grapheme(b.doc.text(), b.caret), extend)
+        b.move_to(b.beside_fold(std.text.prev_grapheme(b.doc.text(), b.caret), false), extend)
     }
 }
 
@@ -603,7 +487,7 @@ pub fn Buffer.go_right(mut b: Buffer, extend: bool) {
     if b.has_selection() && !extend {
         b.move_to(to, false)
     } else if b.caret < b.doc.len() {
-        b.move_to(std.text.next_grapheme(b.doc.text(), b.caret), extend)
+        b.move_to(b.beside_fold(std.text.next_grapheme(b.doc.text(), b.caret), true), extend)
     }
 }
 
@@ -653,7 +537,7 @@ pub fn Buffer.go_word_left(mut b: Buffer, extend: bool) {
         let kind = b.kind_before(at)
         while at > 0 && b.kind_before(at) == kind { at = std.text.prev_grapheme(b.doc.text(), at) }
     }
-    b.move_to(at, extend)
+    b.move_to(b.beside_fold(at, false), extend)
 }
 
 /// Moves to the end of the word after the cursor.
@@ -665,7 +549,7 @@ pub fn Buffer.go_word_right(mut b: Buffer, extend: bool) {
         let kind = b.kind_at(at)
         while at < size && b.kind_at(at) == kind { at = std.text.next_grapheme(b.doc.text(), at) }
     }
-    b.move_to(at, extend)
+    b.move_to(b.beside_fold(at, true), extend)
 }
 
 // Words

@@ -1,0 +1,102 @@
+namespace nib
+
+priv fn names_of(b: Buffer) -> Vec<str> { [symbol.name.clone() for symbol in b.symbols()] }
+priv fn shown_names(app: App) -> Vec<str> { [entry.name.clone() for entry in app.prompt.shown] }
+
+test "the functions and headings of a file" {
+    let rust = Buffer.new("/a.rs", "a.rs", "/", "use x;\npub struct A {\n}\nimpl A {\n    pub fn new(a: u8) -> A {\n        if a { go() }\n    }\n}\n// fn no() {\n")
+    assert names_of(rust) == ["pub struct A", "impl A", "pub fn new(a: u8) -> A"]
+    let c = Buffer.new("/a.c", "a.c", "/", "int main(void) {\n    while (1) {\n    }\n    a.each(x) {\n}\n")
+    assert names_of(c) == ["int main(void)"]
+    let fish = Buffer.new("/a.fish", "a.fish", "/", "function hi\n    echo hi\nend\n")
+    assert names_of(fish) == ["function hi"]
+    let md = Buffer.new("/a.md", "a.md", "/", "# One\n## Two\ntext\n```\n# no\n```\n")
+    assert names_of(md) == ["One", "  Two"]
+    let config = Buffer.new("/a.toml", "a.toml", "/", "a = 1\n[keys]\nb = [1]\n")
+    assert names_of(config) == ["[keys]"]
+}
+
+test "a command from the list" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = three_files()
+        app.key(terminal.KEY_F1, 0)
+        type_keys(mut app, "wrap")
+        assert app.prompt.shown[0].take is .Run { command } && command is .Wrap
+        let g = drawn(mut app)
+        assert screen_row(g, 27).starts_with("  do › wrap")
+        app.key(terminal.KEY_ENTER, 0)
+        assert app.wants.is_none()
+        assert app.wrap_now.is_some()
+        // The same key closes the list.
+        app.key(terminal.KEY_F1, 0)
+        app.key(terminal.KEY_F1, 0)
+        assert app.wants.is_none()
+    }
+}
+
+test "a file by a part of its path" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = one_file("one\n")?
+        app.root = "/h/labs"
+        std.sys.Fs.make_dir_all("/h/labs/src/deep")?
+        std.sys.write_text("/h/labs/src/deep/window.rs", "w\n")?
+        std.sys.write_text("/h/labs/src/main.rs", "m\n")?
+        press_ctrl(mut app, 'p')
+        assert shown_names(app) == ["a", "src/main.rs", "src/deep/window.rs"]
+        type_keys(mut app, "dwin")
+        assert shown_names(app) == ["src/deep/window.rs"]
+        app.key(terminal.KEY_ENTER, 0)
+        assert app.file().path == "/h/labs/src/deep/window.rs"
+    }
+}
+
+test "recent files, and none when the settings say so" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = one_file("one\n")?
+        app.home = "/h"
+        std.sys.write_text("/h/labs/b", "b\n")?
+        std.sys.write_text("/h/labs/c", "c\n")?
+        assert app.open_path("/h/labs/b", .None)
+        assert app.open_path("/h/labs/c", .None)
+        app.key('o', terminal.MOD_ALT)
+        assert shown_names(app) == ["~/labs/b"]
+        app.key(terminal.KEY_ENTER, 0)
+        assert app.file().name == "b"
+        app.config.put(.Recent, "false")
+        app.note_recent("/h/labs/a")
+        assert !std.sys.Fs.exists("/h/state/nib/recent")?
+        app.run(.Recent)
+        assert app.wants.is_none()
+        assert app.message == "Recent files are off in the settings"
+    }
+}
+
+test "going to a heading and to a bookmark" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = App.new(Config.standard(), [Buffer.new("/a.md", "a.md", "/", "# One\n\n## Two\ntext\n")], 80, 24)
+        press_ctrl(mut app, 't')
+        type_keys(mut app, "two")
+        app.key(terminal.KEY_ENTER, 0)
+        assert app.file().position() == (3, 1)
+        app.key('m', terminal.MOD_ALT)
+        app.buffers[0].move_to(0, false)
+        app.run(.Bookmarks)
+        assert shown_names(app) == ["a.md:3  ## Two"]
+        app.key(terminal.KEY_ENTER, 0)
+        assert app.file().position() == (3, 1)
+    }
+}
+
+test "bookmarks come back with the file" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = one_file("one\ntwo\nthree\n")?
+        app.buffers[0].bookmarks = [1, 2]
+        app.remember_spots(0, 1)
+        let again = one_file("one\ntwo\nthree\n")?
+        std.sys.write_text("/h/labs/b", "b\n")?
+        assert again.open_path("/h/labs/b", .None)
+        again.close_tab(0)
+        assert again.open_path("/h/labs/a", .None)
+        assert again.file().bookmarks == [1, 2]
+    }
+}
