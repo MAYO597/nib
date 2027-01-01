@@ -21,12 +21,16 @@ Every pull request runs the same commands.
 | File in `src/` | What it does |
 |---|---|
 | `main.blood` | starting, the terminal and the main loop |
-| `app.blood` | everything that happens on a key or a click |
-| `view.blood` | drawing the screen |
+| `app.blood` | the state of nib, where the parts of the screen are, and the commands |
+| `keys.blood`, `mouse.blood` | what keys, clicks and drags do |
+| `view.blood`, `layout.blood` | drawing the screen, and where each character of a file is on it |
 | `buffer.blood`, `cursors.blood` | the text of a file, undo, selections and several cursors |
-| `prompt.blood`, `folder.blood`, `tree.blood`, `words.blood` | opening and naming files, finding in a folder, the folder tree, completion |
-| `search.blood`, `marks.blood`, `paint.blood` | finding, git marks, colouring |
-| `files.blood`, `memory.blood`, `sudo.blood` | reading and saving, copies of unsaved text, files only root may write |
+| `tabs.blood`, `tree.blood` | the open files, the split view and the folder tree |
+| `save.blood`, `ask.blood` | saving, copies of unsaved text, and the questions nib asks |
+| `find_bar.blood`, `search.blood` | the find and replace rows, and the search itself |
+| `prompt.blood`, `folder.blood`, `field.blood` | asking for a file, a line or a name, finding in a folder, and the line you type in |
+| `words.blood`, `marks.blood`, `paint.blood` | completion, git marks, bold and dimmed code |
+| `files.blood`, `memory.blood`, `sudo.blood` | reading and writing files, what nib keeps between runs, files only root may write |
 | `config.blood`, `clipboard.blood` | settings and the clipboard |
 
 The tests are next to the code, in `*_tests.blood`. Most of them press keys and click on a screen in memory, so

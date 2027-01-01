@@ -5,13 +5,9 @@
   <img src="logos/nib-on-paper.svg" alt="nib: a pen made of lines of text above the name" height="180">
 </picture>
 
-**A small text editor for the terminal that you can use with the mouse.**
+A small text editor for the terminal that you can use with the mouse
 
 [![CI](https://github.com/MAYO597/nib/actions/workflows/ci.yml/badge.svg)](https://github.com/MAYO597/nib/actions/workflows/ci.yml)
-[![License: GPL v3](https://img.shields.io/badge/license-GPLv3-blue.svg)](LICENSE)
-[![Written in Blood](https://img.shields.io/badge/written%20in-Blood-b23a2a.svg)](https://github.com/anomalyco/blood)
-
-[Features](#features) · [Install](#install) · [Usage](#usage) · [Guide](docs/guide.md) · [Contributing](CONTRIBUTING.md)
 
 </div>
 
@@ -20,15 +16,16 @@
 nib is for quick edits to configs, scripts and notes. Click, drag and scroll as in a desktop editor, or use
 the shortcuts you already know: Ctrl+S saves, Ctrl+Z undoes, Ctrl+F finds.
 
-## Features
+## What it does
 
-- **Mouse everywhere.** Click to place the cursor, drag to select or to move text, right-click for a menu.
-- **Tabs, a folder tree and a split view.** Open several files and see two of them side by side.
-- **Find and replace.** Match case, whole words or a regular expression, in one file or a whole folder.
-- **Several cursors.** Ctrl+E selects the next same word, and you type in all places at once.
-- **Git marks.** Added, changed and removed lines are marked beside the line numbers.
-- **Careful with your work.** Unsaved text survives a crash, and nib notices when another program changes a file.
-- **Quiet looks.** Code is coloured with bold and dimmed text only, on a dark or a light theme.
+- Click to place the cursor, drag to select or to move text, and right-click for a menu
+- Keep several files open in tabs, with a folder tree, or two of them side by side
+- Find and replace in a file, or find in a whole folder, also by whole word or regular expression
+- Type in several places at once: Ctrl+E selects the next same word
+- See which lines are new, changed or gone since git last had them
+- Get unsaved text back after a crash, and a question before nib overwrites what another program saved
+
+Code has no colours. Keywords are bold and comments are dimmed, on a dark theme or a light one.
 
 | Two files side by side | Find in a folder |
 |---|---|

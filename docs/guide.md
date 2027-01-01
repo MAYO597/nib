@@ -22,8 +22,9 @@ Click to place the cursor, drag to select, and turn the wheel to scroll. Double-
 and triple-click a line; keep dragging to add more of them. Right-click for the menu.
 Click the tabs, the `×` on a tab, the files, the bottom bar, and the segments on the right to jump
 through the file. The `+` after the tabs has a menu to open a file, make a new one or save under another
-name, to search the folder, show its tree, split the view or wrap lines. Click the position in the bottom right, such as `15:18`, to go to a line. Drag selected
-text to move it, and drag a tab to another place. Most terminals still select text their own way while you hold Shift.
+name, to search the folder, show its tree, split the view or wrap lines. Click the position in the bottom
+right, such as `15:18`, to go to a line. Drag selected text to move it, and drag a tab to another place.
+Most terminals still select text their own way while you hold Shift.
 
 ## Shortcuts
 
