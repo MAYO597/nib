@@ -10,4 +10,6 @@ The first public version, for Linux:
 - Several cursors, word completion, matching brackets and wrapping between words
 - Git marks beside the line numbers
 - Copies of unsaved text, a warning when a file changed on disk, and saving with sudo
-- A dark and a light theme, and a page for the settings and shortcuts
+- Four themes with colors you can change, and code in color if you want it
+- A page for the settings and shortcuts, with settings for one kind of file
+- Saving by itself, a ruler, visible spaces and tabs, other cursors, and a choice of what nib starts with

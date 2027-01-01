@@ -36,7 +36,7 @@ pub struct Palette {
 pub fn color_names() -> Vec<(str, str)> {
     [
         ("back", "Background"), ("ink", "Text"), ("dim", "Dimmed text"), ("line", "Lines"),
-        ("hover", "Under the pointer"), ("hit", "Matches"), ("empty", "Faint marks"), ("red", "Red"), ("amber", "Amber"),
+        ("hover", "Under the pointer"), ("hit", "Matches"), ("empty", "Rest of scroll bar"), ("red", "Red"), ("amber", "Amber"),
         ("on_dim", "Keys on solid rows"), ("keyword", "Code: keywords"), ("string", "Code: strings"),
         ("number", "Code: numbers"), ("type", "Code: types"), ("function", "Code: functions"),
     ]

@@ -116,8 +116,8 @@ does not work, nib comes back with your text and says so.
 ## Settings
 
 Alt+`,` opens the settings, and so does the menu behind the `+`. Click a value, or go there with the arrows
-and change it with Left, Right or Enter. Each change counts right away, except for the mouse setting, which
-waits for the next start. Esc closes the page.
+and change it with Left, Right or Enter. Tab goes to the next group. Each change counts right away, except
+for the mouse, what nib starts with and whether the files panel is open at the start. Esc closes the page.
 
 ![The settings page](images/settings.png)
 
@@ -125,27 +125,115 @@ To change a shortcut, click it or press Enter on it, and then press the new keys
 already do something else.
 
 The page writes to `~/.config/nib/config.toml` and leaves the comments and other lines there as they are. You
-can also edit that file yourself; nib reads it when it starts. Everything in it is optional:
+can also edit that file yourself; nib reads it when it starts. Everything in it is optional. These are the
+defaults:
 
 ```toml
-theme = "ink"        # ink, paper or system
-mouse = true
+# Look
+theme = "ink"            # ink, paper, slate, contrast, or system for what fits the terminal
+code_colors = false      # false: bold keywords and dimmed comments only
+cursor = "block"         # block, bar or underline
+cursor_blink = false
+current_line = false     # a background behind the line with the cursor
 line_numbers = true
+show_blanks = false      # dots for spaces and arrows for tabs
+ruler = 0                # a line at this column, up to 500; 0 for none
+
+# Editing
+tab = 4                  # 1 to 16
+indent = "spaces"        # or tabs, in files that have no indents yet
 wrap = false
-tab = 4
 auto_close = false       # type the closing bracket or quote too
 clean_on_save = false    # strip blanks at line ends, and end the last line
+
+# Files
+auto_save = "off"        # off, pause or leave
+start = "files"          # files, empty or last
+hidden_files = false     # in the list of files and the folder tree
+
+# Mouse and window
+mouse = true
+wheel_lines = 3          # 1 to 20
+cursor_margin = 0        # lines to keep in sight above and below the cursor, up to 20
+panel = "auto"           # the files panel at the start: auto, open or closed
+panel_side = "left"      # or right
+panel_width = 21         # 17 to 60
+```
+
+If a setting is wrong, nib names it in the bottom bar, and the settings page changes nothing until you fix it.
+
+### Saving by itself
+
+With `auto_save = "pause"` nib saves one second after the last change. With `"leave"` it saves a file when you
+go to another tab or window, close it or quit. It only saves files that are already on disk, and never over a
+change by another program: then the file stays marked as changed until you decide. `clean_on_save` only counts
+when you save yourself.
+
+### What nib starts with
+
+This is about `nib` without a file or folder behind it: `files` shows the list of files, `empty` an empty text,
+and `last` opens the files from last time. For `last`, nib keeps their paths in its state folder,
+`~/.local/state/nib`.
+
+### One kind of file
+
+With a file open, the first row of the settings page switches between all files and files like this one. In the
+settings file, that is a section with the ending of the name, or with the whole name if it has no dot:
+
+```toml
+[files.md]
+wrap = true
+
+[files.yaml]
+tab = 2
+
+[files.makefile]
+indent = "tabs"
+```
+
+This works for `line_numbers`, `show_blanks`, `ruler` and everything under Editing.
+
+### Your own colors
+
+Each theme keeps its own changes. On the settings page, click a color and type a new one, or click `reset` to
+go back to that of the theme.
+
+```toml
+[colors.ink]
+back = "#101010"
+keyword = "#e0a040"
+```
+
+| Name | What has the color |
+|---|---|
+| `back`, `ink`, `dim` | the background, text, and dimmed text such as comments |
+| `line` | lines between the parts of the screen, and the ruler |
+| `hover` | what is under the pointer, and the current line |
+| `hit` | matches |
+| `empty` | the rest of the scroll bar |
+| `red` | delete in menus, and the mark for removed lines |
+| `amber` | changed files and lines |
+| `on_dim` | dimmed text on a solid row |
+| `keyword`, `string`, `number`, `type`, `function` | code, with `code_colors` on |
+
+### The bottom bar and the shortcuts
+
+```toml
+[buttons]
+settings = true
+undo = false
 
 [keys]
 save = "ctrl+s"
 find = "ctrl+f"
 ```
 
+The buttons are `save`, `open`, `find`, `undo`, `redo`, `files`, `split`, `settings` and `theme`.
+
 The other names under `[keys]` are `replace`, `undo`, `redo`, `files`, `cut`, `copy`, `paste`, `duplicate`,
 `delete`, `select_all`, `quit`, `open`, `new`, `save_as`, `go_to`,
 `comment`, `select_next`, `bracket`, `complete`, `split`, `other_side`, `find_in_folder`, `toggle_wrap`, `tree`,
-`rename`, `settings` and `trash`, which has no key of its own. If a setting is wrong, nib names it in the
-bottom bar, and the settings page changes nothing until you fix it.
+`rename`, `settings` and `trash`, which has no key of its own.
 
 ## Clipboard
 
