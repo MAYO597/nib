@@ -222,7 +222,16 @@ test "any size and any input is safe" (seed: u64) {
         for i in 0..12 { std.sys.write_text("/h/labs/file $i", "text $i")? }
         let app = three_files()
         app.memory = .Some(Memory { folder: "/h/state/nib", pid: 7 })
-        app.config.wrap = seed % 2 == 1
+        app.wrap_now = .Some(seed % 2 == 1)
+        // Any settings at all.
+        for spec in mut app.config.specs {
+            let value: Option<str> = match spec.kind {
+                .Number { least, most } => .Some("${least + r.below(most - least + 1)}"),
+                _ => spec.offers.get_cloned(r.below(spec.offers.len())),
+            }
+            if value is .Some(value) { spec.value = value }
+        }
+        app.follow_theme()
         let keys = [terminal.KEY_UP, terminal.KEY_DOWN, terminal.KEY_LEFT, terminal.KEY_RIGHT, terminal.KEY_HOME,
             terminal.KEY_END, terminal.KEY_PAGE_UP, terminal.KEY_PAGE_DOWN, terminal.KEY_ENTER, terminal.KEY_BACKSPACE,
             terminal.KEY_DELETE, terminal.KEY_TAB, terminal.KEY_ESCAPE, 'a', 'é', '漢', 'y', 'n', 9731, 128640]
@@ -233,10 +242,10 @@ test "any size and any input is safe" (seed: u64) {
         app.root = "/h/labs"
         app.trash = "/h/trash"
         app.config_path = "/h/.config/nib/config.toml"
-        app.config.auto_close = seed % 3 == 1
-        app.config.clean_on_save = seed % 3 == 2
         for _ in 0..400 {
             app.now += r.below(300_000_000)
+            let _ = app.tend_files()
+            app.tend_session()
             match r.below(9) {
                 7 => app.key(alts.byte(r.below(alts.len())).to_u32(), terminal.MOD_ALT),
                 8 => app.run([Command.Rename, .Trash, .OtherSide, .Split, .Tree, .Complete][r.below(6)]),
@@ -401,7 +410,7 @@ test "long lines wrap and unwrap by key" {
         assert terminal.cell_text(g, app.places().text_x, 3) == "w"
         assert !screen_row(g, 4).contains("word")
         press_alt(mut app, 'z')
-        assert !app.config.wrap
+        assert !app.style(app.current).wrap
     }
 }
 

@@ -174,10 +174,31 @@ pub fn App.remember_spots(app: App, from: u64, to: u64) needs { std.sys.Fs } {
     r.remember(spots)
 }
 
+/// Keeps the list of open files for the next start, when the settings say to start with those. It is
+/// written at each change, since a closed window gives nib no time for it.
+pub fn App.tend_session(mut app: App) needs { std.sys.Fs } {
+    if app.config.value(.Start) != "last" { return }
+    let .Some(r) = app.memory else { return }
+    let paths = ""
+    let count: u64 = 0
+    let current: u64 = 0
+    for i in 0..app.buffers.len() {
+        if app.buffers[i].path.is_empty() || app.buffers[i].path.contains("\n") { continue }
+        if i == app.current { current = count }
+        paths.push("${std.path.normalize(app.buffers[i].path)}\n")
+        count += 1
+    }
+    let list = "$current\n$paths"
+    // Text without a file is no reason to forget the files from before.
+    if count == 0 || list == app.noted { return }
+    r.note_open(list)
+    app.noted = list
+}
+
 pub fn App.close_tab(mut app: App, index: u64) needs { std.sys.Fs } {
     if app.buffers.len() == 1 {
         app.message = "Last file stays open"
-    } else if app.buffers[index].changed {
+    } else if app.buffers[index].changed && !app.auto_save(index) {
         app.show_tab(index)
         app.asking = .Some(.Close)
     } else {

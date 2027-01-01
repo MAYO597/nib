@@ -150,7 +150,7 @@ priv fn App.update_list(mut app: App) needs { std.sys.Fs } {
     let shown: Vec<Entry> = []
     for entry in app.prompt.all {
         if !entry.folder && !files { continue }
-        if entry.name.starts_with(".") && !start.starts_with(".") { continue }
+        if entry.name.starts_with(".") && !start.starts_with(".") && !app.config.is_on(.HiddenFiles) { continue }
         if std.text.ascii_lower_str(entry.name).starts_with(wanted) { shown.push(entry.clone()) }
     }
     app.prompt.shown = shown
@@ -207,8 +207,9 @@ priv fn App.pick(mut app: App, down: bool) {
 
 pub fn App.scroll_list(mut app: App, down: bool) {
     let room = app.list_room()
+    let lines = app.config.number(.WheelLines)
     let top = app.prompt.top
-    app.prompt.top = if down { std.num.min<u64>(top + 3, less(app.prompt.shown.len(), room)) } else { less(top, 3) }
+    app.prompt.top = if down { std.num.min<u64>(top + lines, less(app.prompt.shown.len(), room)) } else { less(top, lines) }
 }
 
 /// Completes what is typed: with the picked entry, or as far as all entries agree.

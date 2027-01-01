@@ -49,7 +49,7 @@ pub fn App.target(app: App) -> str {
 
 /// Writes the current file. `true` when that worked; when only root may do it, nib asks first.
 pub fn App.write_file(mut app: App, then: Then) -> bool needs { std.sys.Fs } {
-    if app.config.clean_on_save {
+    if app.style(app.current).clean_on_save {
         let name = name_of(app.target())
         app.buffers[app.current].clean(keeps_blanks(name))
         app.follow_cursor()
@@ -104,6 +104,62 @@ pub fn App.end_sudo(mut app: App, problem: str) needs { std.sys.Fs } {
     app.sudo = .None
     if problem.is_empty() { app.wrote() } else { app.message = "Not saved: $problem" }
     app.finish(problem.is_empty(), then)
+}
+
+// Saving by itself
+
+/// How long the text rests before nib saves it by itself.
+priv const PAUSE: u64 = 1_000_000_000
+
+/// Saves changed files when the settings say so: after a pause, or once the user left them for another
+/// tab or window. Returns when it wants to be called again, like `tend_copies`.
+pub fn App.tend_files(mut app: App) -> u64 needs { std.sys.Fs } {
+    let mode = app.config.value(.AutoSave)
+    if mode == "off" || app.asking.is_some() { return 0 }
+    let due: u64 = 0
+    for i in 0..app.buffers.len() {
+        if !app.buffers[i].changed { continue }
+        if mode == "leave" {
+            if i != app.current || app.away { let _ = app.auto_save(i) }
+            continue
+        }
+        let rev = app.buffers[i].revision()
+        let since = app.now
+        if app.buffers[i].resting is .Some((seen, from)) && seen == rev { since = from }
+        app.buffers[i].resting = .Some((rev, since))
+        if app.now >= since + PAUSE {
+            let _ = app.auto_save(i)
+        } else {
+            due = sooner(due, since + PAUSE)
+        }
+    }
+    due
+}
+
+/// The earlier of two times, where 0 is never.
+pub fn sooner(a: u64, b: u64) -> u64 { if a == 0 || (b != 0 && b < a) { b } else { a } }
+
+/// Saves tab `index` without a question, when the settings allow that. `false` when it still has changes:
+/// a file without a name, one that is not on disk or that another program changed waits for the user.
+pub fn App.auto_save(mut app: App, index: u64) -> bool needs { std.sys.Fs } {
+    let rev = app.buffers[index].revision()
+    if app.config.value(.AutoSave) == "off" || app.buffers[index].path.is_empty() { return false }
+    if app.buffers[index].stale || app.buffers[index].tried == .Some(rev) { return false }
+    app.buffers[index].tried = .Some(rev)
+    let .Text { text } = open_file(app.buffers[index].path) else { return false }
+    if !app.buffers[index].was_saved_as(text) {
+        app.buffers[index].stale = true
+        return false
+    }
+    try { save_file(app.buffers[index].path, app.buffers[index].text().to_owned())? } catch {
+        std.sys.IoError { kind, .. } => {
+            app.message = "Not saved: ${kind.message()}"
+            return false
+        },
+    }
+    app.buffers[index].mark_saved()
+    app.buffers[index].base_known = false
+    true
 }
 
 // Files changed by other programs

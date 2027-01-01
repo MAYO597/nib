@@ -72,18 +72,31 @@ priv fn start() -> u8
         spots.push(spot)
         files.push(Buffer.new(path, name_of(clean), short_folder(folder, home), text))
     }
-    // Without a file there is an empty text, and a list of files over it.
+    let config_path = if home.is_empty() { "" } else { std.path.join(home, ".config/nib/config.toml") }
+    let config = read_config(config_path)
+    let pid = std.sys.FsSys.getpid().to_u64()
+    let memory = Memory.at(std.sys.Env.var("XDG_STATE_HOME") ?? "", home, pid)
+    let current: u64 = 0
+    if paths.is_empty() && config.value(.Start) == "last" && memory is .Some(r) {
+        let (last, at) = r.last_open()
+        for i in 0..last.len() {
+            // A file that is gone or is no text any more is left out.
+            let .Text { text } = open_file(last[i]) else { continue }
+            if i <= at { current = files.len() }
+            spots.push(.None)
+            files.push(Buffer.new(last[i], name_of(last[i]), short_folder(std.path.parent(last[i]) ?? "/", home), text))
+        }
+    }
+    // Without a file there is an empty text, and a list of files over it unless the settings say otherwise.
     let pick = files.is_empty()
     if pick {
         spots.push(.None)
         files.push(Buffer.untitled(""))
     }
-    let config_path = if home.is_empty() { "" } else { std.path.join(home, ".config/nib/config.toml") }
-    let config = read_config(config_path)
-    let pid = std.sys.FsSys.getpid().to_u64()
     // The window's size follows when the terminal is set up.
     let app = App.new(move config, move files, 80, 24)
-    app.memory = Memory.at(std.sys.Env.var("XDG_STATE_HOME") ?? "", home, pid)
+    app.memory = memory
+    app.current = current
     app.home = home.clone()
     app.config_path = config_path
     app.here = here
@@ -93,7 +106,8 @@ priv fn start() -> u8
     app.zone = (try std.sys.Clock.zone_offset(std.sys.Clock.wall())).ok() ?? 0
     if pick {
         app.show_tree(app.root.clone())
-        app.run(.Open)
+        // A folder was given to pick from.
+        if !paths.is_empty() || app.config.value(.Start) != "empty" { app.run(.Open) }
     }
     loop {
         match edit(mut app, spots, keys) {
@@ -141,7 +155,7 @@ priv enum Ended { Done, Lost, NoTerminal, Sudo }
 priv fn edit(mut app: App, spots: Vec<Option<(u64, u64)>>, keys: i32) -> Ended
     needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Clipboard, Git, std.os.Libc, std.os.ExitCleanup, terminal.HostSys }
 {
-    let host = terminal.host_open_fds(keys, 1, terminal.HostOptions { mouse: app.config.mouse })
+    let host = terminal.host_open_fds(keys, 1, terminal.HostOptions { mouse: app.config.is_on(.Mouse) })
     if !host.is_tty() {
         let _ = terminal.Host.close(move host)
         return .NoTerminal
@@ -150,10 +164,9 @@ priv fn edit(mut app: App, spots: Vec<Option<(u64, u64)>>, keys: i32) -> Ended
     let caps = terminal.caps_from_env()
     let screen = terminal.Screen.from_caps(caps, ui.tokens.Theme.Dark, size.ws_col, size.ws_row)
     app.resize(size.ws_col.to_u64(), size.ws_row.to_u64())
-    if !spots.is_empty() { app.panel = has_room_for_panel(app.cols) }
+    if !spots.is_empty() { app.panel = app.starts_with_panel() }
     for i in 0..spots.len() { app.settle(i, spots[i]) }
-    // The search field's cursor; the text's own cursor is a drawn cell.
-    let _ = host.set_cursor_shape(.Bar)
+    let caret: Option<(terminal.CursorShape, terminal.Color)> = .None
     let in_kitty = (std.sys.Env.var("TERM") ?? "") == "xterm-kitty"
     if in_kitty { let _ = host.write(std.bytes.of_str(IN_EDITOR)) }
     let input: std.Vec<u8> = Vec.filled<u8>(65536, 0)
@@ -162,9 +175,16 @@ priv fn edit(mut app: App, spots: Vec<Option<(u64, u64)>>, keys: i32) -> Ended
         frame += 1
         app.now = std.perf.now_ns()
         app.clock = std.time.wall_ns()
-        let due = app.tend_copies()
+        let due = sooner(app.tend_files(), app.tend_copies())
+        app.tend_session()
         app.tend_marks()
         app.draw(mut screen.grid)
+        let wanted = (app.caret_shape(), app.config.palette(app.theme).ink)
+        if caret != .Some(wanted) {
+            let _ = host.set_cursor_shape(wanted.0)
+            if wanted.1 is terminal.Color.Rgb { r, g, b } { let _ = host.set_cursor_color(r, g, b) }
+            caret = .Some(wanted)
+        }
         let bytes = screen.present(frame)
         if !host.show(mut screen, bytes) { break }
         if !app.outbox.is_empty() {
@@ -209,7 +229,10 @@ pub fn App.event(mut app: App, event: terminal.Event, received: [u8]) needs { st
             app.paste(std.text.from_utf8_lossy(received[from..from + span.len.to_u64()]))
         },
         .Resize { cols, rows, .. } => app.resize(cols.to_u64(), rows.to_u64()),
-        .Focus { gained } => if gained { app.check_disk() },
+        .Focus { gained } => {
+            app.away = !gained
+            if gained { app.check_disk() }
+        },
         .Background { light, .. } => {
             app.light = light
             app.follow_theme()

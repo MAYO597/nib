@@ -19,9 +19,9 @@ undo = "ctrl+z"
 files = "f5"
 """)
     assert c.problem == ""
-    assert c.theme == .Paper
-    assert !c.mouse && !c.line_numbers && c.wrap
-    assert c.tab == 2
+    assert c.value(.Theme) == "paper"
+    assert !c.is_on(.Mouse) && !c.is_on(.LineNumbers) && c.is_on(.Wrap)
+    assert c.number(.Tab) == 2
     assert c.hint(.Save) == "^S"
     assert c.hint(.Find) == "alt+f"
     assert c.hint(.Files) == "f5"
@@ -31,7 +31,7 @@ files = "f5"
 
 test "the defaults" {
     let c = Config.standard()
-    assert c.theme == .Ink
+    assert c.value(.Theme) == "ink"
     let keys = "sfzbxcvdkqyarong/"
     let commands: Vec<Command> = [.Save, .Find, .Undo, .Files, .Cut, .Copy, .Paste, .Duplicate, .Delete, .Quit, .Redo, .SelectAll, .Replace, .Open, .New, .GoTo, .Comment]
     for i in 0..commands.len() {
@@ -40,9 +40,9 @@ test "the defaults" {
 }
 
 test "a mistake is named and the rest still counts" {
-    assert Config.parse("theme = \"blue\"\ntab = 8").problem == "config.toml: theme is ink, paper or system"
-    assert Config.parse("theme = \"blue\"\ntab = 8").tab == 8
-    assert Config.parse("tab = 0").tab == 4
+    assert Config.parse("theme = \"blue\"\ntab = 8").problem == "config.toml: theme is ink, paper, slate, contrast or system"
+    assert Config.parse("theme = \"blue\"\ntab = 8").number(.Tab) == 8
+    assert Config.parse("tab = 0").number(.Tab) == 4
     assert Config.parse("[keys]\nsave = \"s\"").problem == "config.toml: save needs a key such as \"ctrl+s\""
     assert Config.parse("colour = 1").problem == "config.toml: unknown setting colour"
     assert Config.parse("theme = ").problem.starts_with("config.toml line 1")
@@ -69,13 +69,88 @@ test "shortcuts read back as they are written" {
     assert Chord { code: terminal.KEY_F1 + 11, mods: CTRL | terminal.MOD_SHIFT }.spell() == "ctrl+shift+f12"
 }
 
+/// Gives a setting another value without a file.
+pub fn Config.put(mut c: Config, setting: Setting, value: str) {
+    for spec in mut c.specs { if spec.setting == setting { spec.value = value.clone() } }
+}
+
 test "every value of a setting can be read" {
-    for key in ["theme", "mouse", "line_numbers", "wrap", "tab", "auto_close", "clean_on_save"] {
-        for value in values_of(key) {
-            let raw = if key == "theme" { toml.format_toml_string(value) } else { value.clone() }
-            let c = Config.parse("$key = $raw")
-            assert c.problem == ""
-            assert c.value(key) == value
+    for spec in Config.standard().specs {
+        let values = spec.offers.clone()
+        if spec.kind is .Number { least, most } {
+            values.push("$least")
+            values.push("$most")
+            assert !Config.parse("${spec.key} = ${most + 1}").problem.is_empty()
         }
+        assert values.contains(spec.value) || spec.offers.is_empty()
+        for value in values {
+            let c = Config.parse("${spec.key} = ${spec.raw(value)}")
+            assert c.problem == ""
+            for other in c.specs { if other.key == spec.key { assert other.value == value } }
+        }
+    }
+}
+
+test "every button but the theme is a shortcut" {
+    let c = Config.standard()
+    let others: Vec<str> = []
+    for spec in c.specs { if spec.setting is .Button && c.named(spec.label).is_none() { others.push(spec.label.clone()) } }
+    assert others == ["theme"]
+}
+
+test "settings for one kind of file" {
+    let c = Config.parse("tab = 8\n[files.md]\nwrap = true\n[files.YML]\ntab = 2\nindent = \"tabs\"\n[files.makefile]\nruler = 80\n")
+    assert c.problem == ""
+    assert c.style("notes.md").wrap && c.style("notes.md").tab == 8
+    assert !c.style("a.fish").wrap
+    assert c.style("compose.yml").tab == 2 && c.style("compose.yml").indent_tabs
+    assert c.style("Makefile").ruler == 80 && c.style("a.yaml").tab == 8
+    assert Config.parse("[files.md]\nmouse = false").problem == "config.toml: mouse is for all files"
+    assert Config.parse("[files.md]\ntab = 99").problem == "config.toml: files.md: tab is a number from 1 to 16"
+    assert Config.parse("[files.md]\ncolour = 1").problem == "config.toml: unknown setting files.md.colour"
+    assert Config.parse("[files]\nmd = 1").problem == "config.toml: files.md is a section"
+    assert Config.parse("files = 1").problem == "config.toml: files is a [files] section"
+}
+
+test "colors of a theme" {
+    let c = Config.parse("[colors.ink]\nback = \"#102030\"\nkeyword = \"ABCDEF\"\n")
+    assert c.problem == ""
+    assert show_color(c.palette(.Ink).back) == "#102030"
+    assert show_color(c.palette(.Ink).keyword) == "#abcdef"
+    assert c.palette(.Ink).ink == Theme.Ink.palette().ink
+    assert c.palette(.Paper).back == Theme.Paper.palette().back
+    assert Config.parse("[colors.ink]\nback = \"red\"").problem == "config.toml: back is a color such as \"#1f1e1b\""
+    assert Config.parse("[colors.ink]\nborder = \"#102030\"").problem == "config.toml: unknown color border"
+    assert Config.parse("[colors.blue]\nback = \"#102030\"").problem == "config.toml: there is no theme blue to color"
+    for bad in ["", "#", "#12345", "#1234567", "#12345g", "é1234"] { assert read_color(bad).is_none() }
+}
+
+/// How well `a` reads on `b`, from 1 to 21, as the web guidelines count it.
+priv fn contrast(a: terminal.Color, b: terminal.Color) -> f64 {
+    let (one, two) = (brightness(a), brightness(b))
+    if one > two { (one + 0.05) / (two + 0.05) } else { (two + 0.05) / (one + 0.05) }
+}
+
+priv fn brightness(color: terminal.Color) -> f64 {
+    let terminal.Color.Rgb { r, g, b } = color else { return 0.0 }
+    0.2126 * linear_part(r) + 0.7152 * linear_part(g) + 0.0722 * linear_part(b)
+}
+
+priv fn linear_part(part: u8) -> f64 {
+    let x = part.to_f64() / 255.0
+    if x <= 0.04045 { x / 12.92 } else { std.f64.pow((x + 0.055) / 1.055, 2.4) }
+}
+
+test "every theme can be read" {
+    for theme in THEMES {
+        assert Theme.named(theme.name()) == .Some(theme)
+        let c = theme.palette()
+        for (name, _) in color_names() {
+            if name is "back" | "line" | "hover" | "hit" | "empty" | "on_dim" { continue }
+            assert contrast(c.get(name), c.back) >= 4.5
+            if !(name is "red" | "amber") { assert contrast(c.get(name), c.hover) >= 4.5 }
+        }
+        assert contrast(c.ink, c.hit) >= 4.5
+        assert contrast(c.on_dim, c.ink) >= 4.5
     }
 }
