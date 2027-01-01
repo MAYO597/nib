@@ -85,6 +85,12 @@ test "code in color" {
     let g = drawn(mut app)
     assert style_at(g, x, 2).fg == c.keyword && style_at(g, x + 9, 2).fg == c.string
     assert style_at(g, x + 13, 2).fg == c.dim && style_at(g, x + 8, 3).fg == c.number
+    // A bracket in a shell calls nothing.
+    let script = three_files()
+    script.config.put(.CodeColors, "true")
+    let h = drawn(mut script)
+    let at = script.places().text_x
+    assert terminal.cell_text(h, at + 11, 16) == "o" && style_at(h, at + 11, 16).fg == c.ink
 }
 
 test "the files panel on the right, and wider" {

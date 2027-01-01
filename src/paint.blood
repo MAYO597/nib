@@ -193,7 +193,8 @@ priv fn code_line(mut p: Painter, line: str, mut out: Vec<Span>) {
             .StringLit => .String,
             .Number | .Constant => .Number,
             .Type => .Type,
-            .Function => .Function,
+            // In a shell a word before a `(` is an argument.
+            .Function if !(p.syntax is .Shell) => .Function,
             _ => .None,
         }
         if weight is .Plain && hue is .None { continue }
