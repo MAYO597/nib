@@ -6,7 +6,28 @@ priv fn run(program: str, move args: Vec<str>) needs { std.sys.Process } fails {
     let _ = std.sys.Process.run(std.sys.Command { args, ..std.sys.command(program) })?
 }
 
+test "saving keeps links on Windows" {
+    if !std.os.windows() { return }
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("nib")?
+        defer t.close()?
+        let real = t.join("real.txt")?
+        let (link, twin) = (t.join("link.txt")?, t.join("twin.txt")?)
+        std.sys.write_text(real, "old")?
+        run("cmd", ["/c", "mklink", link.replace("/", "\\"), "real.txt"])?
+        run("cmd", ["/c", "mklink", "/H", twin.replace("/", "\\"), real.replace("/", "\\")])?
+        save_file(link, "new")?
+        assert std.sys.Fs.read_text(real)? == "new"
+        assert std.sys.Fs.read_text(twin)? == "new"
+        assert std.sys.Fs.read_link(link)? == "real.txt"
+        assert open_file(t.join("a?b")?) is .Refused { .. }
+        assert open_file(t.path()) is .Refused { .. }
+        assert open_file(t.join("new")?) is .New
+    }
+}
+
 test "saving keeps links, hard links and permissions" {
+    if std.os.windows() { return }
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("nib")?
         defer t.close()?
@@ -28,6 +49,7 @@ test "saving keeps links, hard links and permissions" {
 }
 
 test "files that cannot be read are refused, and missing ones are new" {
+    if std.os.windows() { return }
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("nib")?
         defer t.close()?

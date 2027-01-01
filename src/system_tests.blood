@@ -1,0 +1,27 @@
+namespace nib
+
+/// These use the real clipboard and trash, so they only run on the machines that test every change.
+priv fn is_on_ci() -> bool needs { std.sys.Env } {
+    (std.os.target() is .MacOs | .Windows) && (std.sys.Env.var("CI") ?? "") == "true"
+}
+
+test "the clipboard of macOS and Windows" {
+    provide { std.sys.Host, WinShell, Clipboard.System } {
+        if !is_on_ci() { return }
+        assert Clipboard.write("één\n😀 two\n")
+        assert Clipboard.read() is .Text { text } && text.replace("\r\n", "\n") == "één\n😀 two\n"
+    }
+}
+
+test "the trash of macOS and Windows" {
+    provide { std.sys.Host, WinShell, Trash.System } {
+        if !is_on_ci() { return }
+        let t = std.r#test.TempDir.with_prefix("nib")?
+        defer t.close()?
+        let file = clean_path(t.join("old é.txt")?)
+        std.sys.write_text(file, "x")?
+        assert Trash.take(file) == ""
+        assert !is_there(file)
+        assert Trash.take(file) != ""
+    }
+}

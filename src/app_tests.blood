@@ -532,9 +532,10 @@ test "unsaved text comes back after nib was killed" {
         assert (try std.sys.Fs.list("/h/state/nib")).is_err()
         app.now = due
         assert app.tend_copies() == 0
-        assert std.sys.Fs.list("/h/state/nib")?.len() == 1
+        assert copies()? == 1
 
         // A new nib finds the copy.
+        kill_nib()
         let next = App.new(Config.standard(), [Buffer.new("/h/labs/a", "a", "~/labs", "one\n")], 106, 30)
         next.memory = .Some(Memory { folder: "/h/state/nib", pid: 8 })
         next.find_copies(0)
@@ -559,15 +560,19 @@ test "unsaved text comes back after nib was killed" {
 /// How many copies of unsaved text there are.
 priv fn copies() -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
     let count: u64 = 0
-    for entry in std.sys.Fs.list("/h/state/nib")? { if entry.name != "positions" { count += 1 } }
+    for entry in std.sys.Fs.list("/h/state/nib")? { if entry.name != "positions" && !entry.name.starts_with(".") { count += 1 } }
     count
 }
+
+/// What the system does when the nib of these tests is killed: it lets go of its lock.
+priv fn kill_nib() needs { std.sys.Fs } { drop_copy("/h/state/nib/.7.lock") }
 
 test "copies go when the text is discarded" {
     provide { std.sys.MemFs, Clipboard.Absent } {
         let app = one_file("one\n")?
         type_keys(mut app, "x")
         app.copy_unsaved()
+        kill_nib()
         let next = one_file("one\n")?
         next.memory = .Some(Memory { folder: "/h/state/nib", pid: 8 })
         next.find_copies(0)
@@ -800,6 +805,8 @@ priv layer RootOnly: std.sys.Fs needs { std.sys.Fs } {
 }
 
 test "a file only root may write asks for sudo" {
+    // Windows has no sudo.
+    if std.os.windows() { return }
     provide { std.sys.MemFs, Clipboard.Absent } {
         let app = labs()?
         provide { RootOnly } {

@@ -84,25 +84,25 @@ pub fn Memory.leftovers(r: Memory, path: str) -> Vec<Leftover> needs { std.sys.F
 /// The file a nib that has copies keeps locked while it runs.
 priv fn Memory.lock_of(r: Memory, pid: u64) -> str { std.path.join(r.folder, ".$pid.lock") }
 
-/// Shows other nibs that this one is still running. Returns the descriptor that holds the lock, or -1.
+/// Shows other nibs that this one is still running. Returns the descriptor that holds the lock.
 /// The system lets go of it when nib stops, however that happens.
-pub fn Memory.hold(r: Memory) -> i32 needs { std.sys.Fs } {
+pub fn Memory.hold(r: Memory) -> Option<i32> needs { std.sys.Fs } {
     try {
         r.make_folder()?
         let fd = std.sys.Fs.open(r.lock_of(r.pid), std.sys.OpenHow.ReadWriteCreateNoFollow)?
         let held = (try std.sys.Fs.lock(fd, .ExclusiveNonBlocking)).is_ok()
-        if held { return std.os.into_raw(move fd) }
+        if held { return .Some(std.os.into_raw(move fd)) }
         std.sys.Fs.close_quiet(move fd)
-        -1
+        .None
     } catch {
-        std.sys.IoError { .. } => -1,
+        std.sys.IoError { .. } => .None,
     }
 }
 
 /// Ends what `hold` started.
-pub fn Memory.let_go(r: Memory, held: i32) needs { std.sys.Fs, std.os.Libc } {
-    if held < 0 { return }
-    std.sys.Fs.close_quiet(std.os.from_raw(held))
+pub fn Memory.let_go(r: Memory, held: Option<i32>) needs { std.sys.Fs, std.os.Libc } {
+    let .Some(raw) = held else { return }
+    std.sys.Fs.close_quiet(std.os.from_raw(raw))
     drop_copy(r.lock_of(r.pid))
 }
 

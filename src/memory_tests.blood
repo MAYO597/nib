@@ -14,7 +14,7 @@ test "copies come back only from a nib that is gone" {
         let unfinished = "${mine.folder}/.$name.blood-tmp-5-1"
         std.sys.write_text(unfinished, "te")?
         // 8 is a running nib; 5 and 9 are gone.
-        assert Memory { folder: mine.folder.clone(), pid: 8 }.hold() >= 0
+        assert Memory { folder: mine.folder.clone(), pid: 8 }.hold().is_some()
         let found = mine.leftovers("/h/a")
         assert !std.sys.Fs.exists(unfinished)?
         assert found.len() == 2
@@ -28,6 +28,8 @@ test "copies come back only from a nib that is gone" {
 }
 
 test "copies are private and a link shares them with its file" {
+    // Windows has no such permissions, and no `ln`.
+    if std.os.windows() { return }
     provide { std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("nib")?
         defer t.close()?

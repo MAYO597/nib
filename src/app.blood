@@ -137,8 +137,8 @@ pub struct App {
     /// The system has a trash of its own, and what has to go there next.
     pub system_trash: bool = false
     pub to_trash: Option<str> = .None
-    /// The lock that shows other nibs that this one is running, or -1.
-    pub held: i32 = -1
+    /// The lock that shows other nibs that this one is running.
+    pub held: Option<i32> = .None
     pub zone: i64 = 0
     /// What to do after `save as`, when it came from closing a file without a name.
     pub after: Then = .Stay
@@ -987,7 +987,7 @@ pub fn App.copy_unsaved(mut app: App) needs { std.sys.Fs } {
 /// `false` when the copy could not be written, which nib says once.
 priv fn App.keep_copy(mut app: App, index: u64) -> bool needs { std.sys.Fs } {
     let .Some(r) = app.memory else { return false }
-    if app.held < 0 { app.held = r.hold() }
+    if app.held.is_none() { app.held = r.hold() }
     let kept = try {
         r.keep_copy(app.buffers[index].path, app.buffers[index].text().to_owned())?
         true
