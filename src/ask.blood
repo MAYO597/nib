@@ -58,7 +58,7 @@ pub fn App.key_answer(mut app: App, code: u32, mods: u8) -> bool needs { std.sys
     let .Some(asked) = app.asking else { return false }
     let pressed = match key_of(code) {
         // Ctrl+N is no answer to a question that N would answer with discard.
-        .Text { text } if (mods & (terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SUPER)) == 0 => std.text.ascii_upper_str(text),
+        .Text { text } if types_itself(mods) => std.text.ascii_upper_str(text),
         .Escape => "Esc",
         .Other => return true,
         _ => "",

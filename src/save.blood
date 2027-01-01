@@ -79,7 +79,7 @@ priv fn App.wrote(mut app: App) needs { std.sys.Fs } {
     if !app.save_to.is_empty() {
         app.forget_copy(b)
         let path = std.mem.take(mut app.save_to)
-        let (name, folder) = app.name_and_folder(path)
+        let (name, folder) = shown_as(path, app.home)
         app.buffers[b].rename(path, name, folder)
         app.list(b)
         app.note_recent(path)

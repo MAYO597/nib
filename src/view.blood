@@ -38,8 +38,7 @@ pub fn App.back_at(app: App, c: Palette, x: u64, y: u64, width: u64) -> terminal
 /// The lines of a box of `rows` rows at a cell. A click on it goes no further.
 pub fn App.draw_box(mut app: App, mut g: terminal.Grid, c: Palette, x: u64, y: u64, width: u64, rows: u64) {
     let style = pen(c.dim, c.back)
-    let bar = ""
-    for _ in 0..width - 2 { bar.push("─") }
+    let bar = std.text.repeat("─", width - 2)
     put(mut g, x, y, width, "┌$bar┐", style)
     put(mut g, x, y + rows + 1, width, "└$bar┘", style)
     for i in 1..=rows {

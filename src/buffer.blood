@@ -92,6 +92,17 @@ pub fn line_starts(text: str) -> Vec<u64> {
     }
 }
 
+/// The line holding byte `at`, by where the lines start.
+pub fn line_in(starts: Vec<u64>, at: u64) -> u64 {
+    let low: u64 = 0
+    let high = starts.len()
+    while high - low > 1 {
+        let middle = low + (high - low) / 2
+        if starts[middle] <= at { low = middle } else { high = middle }
+    }
+    low
+}
+
 /// The empty text nib starts with, which has no file.
 pub fn Buffer.untitled(text: str) -> Buffer { Buffer.new("", "untitled", "", text) }
 
@@ -121,15 +132,7 @@ pub fn Buffer.line_text(b: Buffer, line: u64) -> str {
 }
 
 /// The line holding byte `at`.
-pub fn Buffer.line_of(b: Buffer, at: u64) -> u64 {
-    let low: u64 = 0
-    let high = b.starts.len()
-    while high - low > 1 {
-        let middle = low + (high - low) / 2
-        if b.starts[middle] <= at { low = middle } else { high = middle }
-    }
-    low
-}
+pub fn Buffer.line_of(b: Buffer, at: u64) -> u64 { line_in(b.starts, at) }
 
 /// The cursor as the bottom bar counts it: line and character, from 1.
 pub fn Buffer.position(b: Buffer) -> (u64, u64) {

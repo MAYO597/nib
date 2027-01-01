@@ -22,7 +22,7 @@ pub fn Chord.parse(text: str) -> Option<Chord> {
             },
         }
     }
-    let typed = code < terminal.KEY_INSERT && (mods & (terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SUPER)) == 0
+    let typed = code < terminal.KEY_INSERT && types_itself(mods)
     if code == 0 || typed { .None } else { .Some(Chord { code, mods }) }
 }
 
@@ -80,3 +80,6 @@ pub fn Chord.spell(c: Chord) -> str {
     out.push(c.key_name())
     out
 }
+
+/// Whether a key with these modifiers types its character, and is no shortcut.
+pub fn types_itself(mods: u8) -> bool { (mods & (terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SUPER)) == 0 }

@@ -85,9 +85,15 @@ priv fn moved_index(index: u64, from: u64, to: u64) -> u64 {
 }
 
 /// The name and the folder nib shows for a path.
-pub fn App.name_and_folder(app: App, path: str) -> (str, str) {
+pub fn shown_as(path: str, home: str) -> (str, str) {
     let clean = std.path.normalize(path)
-    (name_of(clean), short_folder(std.path.parent(clean) ?? "/", app.home))
+    (name_of(clean), short_folder(std.path.parent(clean) ?? "/", home))
+}
+
+/// The file at `path`, with what it holds.
+pub fn Buffer.at_path(path: str, home: str, text: str, encoding: Encoding = .Utf8) -> Buffer {
+    let (name, folder) = shown_as(path, home)
+    Buffer.new(path, name, folder, text, encoding)
 }
 
 /// Lists tab `index` in the files panel, when it is not there yet.
@@ -115,7 +121,6 @@ pub fn App.open_path(mut app: App, path: str, spot: Option<(u64, u64)>) -> bool 
         if spot is .Some((line, character)) { app.go_to(line, character) }
         return true
     }
-    let (name, folder) = app.name_and_folder(path)
     let is_new = false
     let (text, encoding): (str, Encoding) = match open_file(path) {
         .Text { text, encoding } => (text, encoding),
@@ -124,11 +129,11 @@ pub fn App.open_path(mut app: App, path: str, spot: Option<(u64, u64)>) -> bool 
             ("", .Utf8)
         },
         .Refused { why } => {
-            app.message = "$name: $why"
+            app.message = "${shown_as(path, app.home).0}: $why"
             return false
         },
     }
-    app.buffers.push(Buffer.new(path, name, folder, text, encoding))
+    app.buffers.push(Buffer.at_path(path, app.home, text, encoding))
     app.show_tab(app.buffers.len() - 1)
     // The empty text nib starts with makes way for the first file.
     for i in 0..app.current {

@@ -36,8 +36,7 @@ pub fn Buffer.symbols(b: Buffer) -> Vec<Symbol> {
     if b.is_markdown() {
         for h in b.headings() {
             let text = b.line_text(h.line)
-            let indent = ""
-            for _ in 1..h.level { indent.push("  ") }
+            let indent = std.text.repeat("  ", h.level - 1)
             found.push(Symbol { line: h.line, name: "$indent${text[h.level..text.len()].trim()}" })
         }
         return found

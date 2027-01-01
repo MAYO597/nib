@@ -119,21 +119,11 @@ priv fn render(text: str, width: u64) -> Vec<Shown> {
     let page = Page { width, starts: line_starts(text) }
     md.parse_events(text, .Gfm) { batch, inlines =>
         for i in 0..batch.events.len() {
-            page.source = page.line_at(batch.sources[i].start)
+            page.source = line_in(page.starts, batch.sources[i].start)
             page.add(batch, mut inlines, i)
         }
     }
     page.rows
-}
-
-priv fn Page.line_at(p: Page, at: u64) -> u64 {
-    let low: u64 = 0
-    let high = p.starts.len()
-    while high - low > 1 {
-        let middle = low + (high - low) / 2
-        if p.starts[middle] <= at { low = middle } else { high = middle }
-    }
-    low
 }
 
 /// Adds block `index` of a batch.
@@ -154,9 +144,7 @@ priv fn Page.add(mut p: Page, batch: md.Batch, mut inlines: md.Inlines, index: u
                     .Ordered { start } => "$start. ",
                 },
             }
-            let rest = ""
-            for _ in 0..mark.str_width() { rest.push(" ") }
-            p.insets.push(Inset { first: mark, rest })
+            p.insets.push(Inset { first: mark, rest: std.text.repeat(" ", mark.str_width()) })
         },
         .EndItem => {
             let gap = p.gap
@@ -184,7 +172,7 @@ priv fn Page.add(mut p: Page, batch: md.Batch, mut inlines: md.Inlines, index: u
         },
         .Code { text, .. } | .Raw { text } => {
             p.space()
-            let first = p.line_at(batch.source_span(text).start)
+            let first = line_in(p.starts, batch.source_span(text).start)
             let face = if batch.events[index] is .Code { .. } { Face { code: true } } else { Face { dim: true } }
             let lines = std.text.from_utf8_lossy(text.slice(batch.text)).lines()
             for i in 0..lines.len() {
@@ -236,9 +224,7 @@ priv fn Page.row(mut p: Page, pieces: Vec<Piece>) {
 }
 
 priv fn Page.rule(mut p: Page) {
-    let line = ""
-    for _ in 0..p.room() { line.push("─") }
-    p.row([Piece { text: line, face: Face { dim: true } }])
+    p.row([Piece { text: std.text.repeat("─", p.room()), face: Face { dim: true } }])
 }
 
 /// Adds `text` to the last of `pieces`, or as a new one when it looks different.
@@ -354,11 +340,7 @@ priv fn fitted(text: str, width: u64, align: md.Align, pad: bool) -> str {
         .Center => (width - size) / 2,
         .None | .Left => 0,
     }
-    let out = ""
-    for _ in 0..before { out.push(" ") }
-    out.push(text)
-    for _ in 0..width - size - before { out.push(" ") }
-    out
+    "${std.text.repeat(" ", before)}$text${std.text.repeat(" ", width - size - before)}"
 }
 
 priv fn Page.table(mut p: Page, batch: md.Batch, mut inlines: md.Inlines, span: md.Span, layout: md.TableLayout) {
@@ -398,11 +380,7 @@ priv fn Page.table(mut p: Page, batch: md.Batch, mut inlines: md.Inlines, span: 
         }
         p.row(pieces)
         if i > 0 { continue }
-        let line = ""
-        for j in 0..columns.len() {
-            if j > 0 { line.push("─┼─") }
-            for _ in 0..widths[j] { line.push("─") }
-        }
+        let line = std.text.join([std.text.repeat("─", width) for width in widths], "─┼─")
         p.row([Piece { text: line, face: Face { dim: true } }])
     }
 }

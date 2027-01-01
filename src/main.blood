@@ -26,70 +26,22 @@ priv fn start() -> u8
         return 0
     }
     let home = std.sys.Env.var("HOME") ?? ""
-    let files: Vec<Buffer> = []
-    let spots: Vec<Option<(u64, u64)>> = []
     let here = std.sys.cwd()?
-    let root = here.clone()
-    // Keys come from the terminal itself when standard input is a pipe.
-    let keys: i32 = 0
-    for given in paths {
-        if given == "-" {
-            if keys != 0 { continue }
-            if std.sys.Stdio.is_tty(0) {
-                std.sys.Stdio.eprintln("nib: nothing is piped in")
-                return 2
-            }
-            let .Some((text, _)) = decode(std.sys.Stdio.read_all_bytes(std.u64.MAX)?) else {
-                std.sys.Stdio.eprintln("nib: what is piped in $NOT_TEXT")
-                return 1
-            }
-            keys = std.os.into_raw(std.sys.Fs.open("/dev/tty", std.sys.OpenHow.ReadWrite)?)
-            spots.push(.None)
-            files.push(Buffer.untitled(text))
-            continue
-        }
-        let (path, spot) = split_spot(if given.starts_with("/") { given.clone() } else { std.path.join(here, given) })
-        let clean = std.path.normalize(path)
-        if is_folder(clean) {
-            root = clean
-            continue
-        }
-        let twice = false
-        for b in files { if std.path.normalize(b.path) == clean { twice = true } }
-        if twice { continue }
-        let (text, encoding): (str, Encoding) = match open_file(path) {
-            .Text { text, encoding } => (text, encoding),
-            .New => ("", .Utf8),
-            .Refused { why } => {
-                std.sys.Stdio.eprintln("nib: ${printable(given)}: $why")
-                return 1
-            },
-        }
-        let folder = std.path.parent(clean) ?? "/"
-        spots.push(spot)
-        files.push(Buffer.new(path, name_of(clean), short_folder(folder, home), text, encoding))
+    let given = match read_given(paths, here, home)? {
+        .Ok(given) => given,
+        .Err(refused) => {
+            std.sys.Stdio.eprintln("nib: ${refused.why}")
+            return refused.status
+        },
     }
     let config_path = if home.is_empty() { "" } else { std.path.join(home, ".config/nib/config.toml") }
     let config = read_config(config_path)
-    let pid = std.sys.FsSys.getpid().to_u64()
-    let memory = Memory.at(std.sys.Env.var("XDG_STATE_HOME") ?? "", home, pid)
-    let current: u64 = 0
-    if paths.is_empty() && config.value(.Start) == "last" && memory is .Some(r) {
-        let (last, at) = r.last_open()
-        for i in 0..last.len() {
-            // A file that is gone or is no text any more is left out.
-            let .Text { text, encoding } = open_file(last[i]) else { continue }
-            if i <= at { current = files.len() }
-            spots.push(.None)
-            files.push(Buffer.new(last[i], name_of(last[i]), short_folder(std.path.parent(last[i]) ?? "/", home), text, encoding))
-        }
-    }
+    let memory = Memory.at(std.sys.Env.var("XDG_STATE_HOME") ?? "", home, std.sys.FsSys.getpid().to_u64())
+    if paths.is_empty() && config.value(.Start) == "last" && memory is .Some(r) { given.add_last(r, home) }
     // Without a file there is an empty text, and a list of files over it unless the settings say otherwise.
-    let pick = files.is_empty()
-    if pick {
-        spots.push(.None)
-        files.push(Buffer.untitled(""))
-    }
+    let pick = given.files.is_empty()
+    if pick { given.add(Buffer.untitled(""), .None) }
+    let Given { files, spots, root, keys, current } = given
     // The window's size follows when the terminal is set up.
     let app = App.new(move config, move files, 80, 24)
     app.memory = memory
@@ -121,6 +73,68 @@ priv fn start() -> u8
         if app.memory is .Some(r) { problem = save_with_sudo(r.handed_off(app.buffers[app.current].path), app.target()) }
         app.end_sudo(problem)
         if app.done { return 0 }
+    }
+}
+
+/// What to start with.
+priv struct Given {
+    files: Vec<Buffer> = []
+    /// Where to go in each of the files.
+    spots: Vec<Option<(u64, u64)>> = []
+    /// The folder whose files are listed.
+    root: str
+    /// Where the keys come from: the terminal itself when standard input is a pipe.
+    keys: i32 = 0
+    current: u64 = 0
+}
+
+/// Why nib does not start, and its exit status.
+priv struct NotGiven { status: u8, why: str }
+
+priv fn Given.add(mut g: Given, move file: Buffer, spot: Option<(u64, u64)>) {
+    g.files.push(file)
+    g.spots.push(spot)
+}
+
+/// Opens what the command line names: files, a folder to pick from, or `-` for what is piped in.
+priv fn read_given(paths: Vec<str>, here: str, home: str) -> Result<Given, NotGiven> needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let g = Given { root: here.clone() }
+    for given in paths {
+        if given == "-" {
+            if g.keys != 0 { continue }
+            if std.sys.Stdio.is_tty(0) { return .Err(NotGiven { status: 2, why: "nothing is piped in" }) }
+            let .Some((text, _)) = decode(std.sys.Stdio.read_all_bytes(std.u64.MAX)?) else {
+                return .Err(NotGiven { status: 1, why: "what is piped in $NOT_TEXT" })
+            }
+            g.keys = std.os.into_raw(std.sys.Fs.open("/dev/tty", std.sys.OpenHow.ReadWrite)?)
+            g.add(Buffer.untitled(text), .None)
+            continue
+        }
+        let (path, spot) = split_spot(if given.starts_with("/") { given.clone() } else { std.path.join(here, given) })
+        let clean = std.path.normalize(path)
+        if is_folder(clean) {
+            g.root = clean
+            continue
+        }
+        let twice = false
+        for b in g.files { if std.path.normalize(b.path) == clean { twice = true } }
+        if twice { continue }
+        match open_file(path) {
+            .Text { text, encoding } => g.add(Buffer.at_path(path, home, text, encoding), spot),
+            .New => g.add(Buffer.at_path(path, home, ""), spot),
+            .Refused { why } => return .Err(NotGiven { status: 1, why: "${printable(given)}: $why" }),
+        }
+    }
+    .Ok(g)
+}
+
+/// Adds the files that were open last time. One that is gone or is no text any more is left out.
+priv fn Given.add_last(mut g: Given, memory: Memory, home: str) needs { std.sys.Fs } {
+    let (paths, at) = memory.last_open()
+    for i in 0..paths.len() {
+        let .Text { text, encoding } = open_file(paths[i]) else { continue }
+        if i <= at { g.current = g.files.len() }
+        g.add(Buffer.at_path(paths[i], home, text, encoding), .None)
     }
 }
 

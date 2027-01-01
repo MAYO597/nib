@@ -95,15 +95,7 @@ priv fn App.draw_line(mut app: App, mut g: terminal.Grid, colors: Palette, look:
         after.col = glyph.col + glyph.width
         while span < spans.len() && start + spans[span].end <= glyph.start { span += 1 }
         while hit < app.search.hits.len() && app.search.hits[hit].to <= glyph.start { hit += 1 }
-        let style = pen(if glyph.shape is .Dot { c.dim } else { c.ink }, c.back)
-        if span < spans.len() && start + spans[span].start <= glyph.start {
-            let ink = if look.colored { spans[span].hue.color(c) } else { c.ink }
-            style = match spans[span].weight {
-                .Bold => bold(ink, c.back),
-                .Dim => pen(c.dim, c.back),
-                .Plain => if glyph.shape is .Dot { style } else { pen(ink, c.back) },
-            }
-        }
+        let style = look.code_style(c, glyph, if span < spans.len() && start + spans[span].start <= glyph.start { .Some(spans[span]) } else { .None })
         for place in mistakes {
             if glyph.start >= place.from && glyph.start < place.to { style = terminal.style_full(c.red, style.bg, terminal.attr_with(style.attr, terminal.ATTR_UNDERLINE)) }
         }
@@ -124,6 +116,18 @@ priv fn App.draw_line(mut app: App, mut g: terminal.Grid, colors: Palette, look:
         app.draw_fold(mut g, c, b, fold, p.text_x + less(after.col + 1, app.buffers[b].left), TEXT_Y + y + after.row - row.sub, p.text_x + p.text_width)
     }
     rows
+}
+
+/// How a character looks by itself, as the part `span` of the code if it is in one.
+priv fn Look.code_style(look: Look, c: Palette, glyph: Glyph, span: Option<Span>) -> terminal.Style {
+    let plain = pen(if glyph.shape is .Dot { c.dim } else { c.ink }, c.back)
+    let .Some(part) = span else { return plain }
+    let ink = if look.colored { part.hue.color(c) } else { c.ink }
+    match part.weight {
+        .Bold => bold(ink, c.back),
+        .Dim => pen(c.dim, c.back),
+        .Plain => if glyph.shape is .Dot { plain } else { pen(ink, c.back) },
+    }
 }
 
 /// How a character looks in one of the selections `near`, under a cursor, or where dragged text goes.

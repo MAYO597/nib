@@ -255,8 +255,7 @@ priv fn App.path_of_color(app: App, name: str) -> str { "colors.${app.theme.name
 priv fn App.key_color(mut app: App, chord: Chord) needs { std.sys.Fs, Clipboard } {
     if app.config.command(chord) == .Some(.Paste) { return app.paste_clipboard() }
     if !(key_of(chord.code) is .Enter) {
-        let typed = (chord.mods & (terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SUPER)) == 0
-        let _ = app.settings.typed.key(key_of(chord.code), typed)
+        let _ = app.settings.typed.key(key_of(chord.code), types_itself(chord.mods))
         return
     }
     let index = app.settings.picked

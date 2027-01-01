@@ -11,9 +11,7 @@ priv fn Buffer.uses_tabs(b: Buffer, frame: Frame) -> bool {
 /// One step of indent in this text.
 pub fn Buffer.indent_unit(b: Buffer, frame: Frame) -> str {
     if b.uses_tabs(frame) { return "\t" }
-    let unit = ""
-    for _ in 0..frame.tab { unit.push(" ") }
-    unit
+    std.text.repeat(" ", frame.tab)
 }
 
 /// Inserts a tab in text that indents with tabs, else spaces up to the next tab stop.
@@ -24,9 +22,7 @@ pub fn Buffer.indent(mut b: Buffer, frame: Frame) {
     }
     let (from, _) = b.selection()
     let col = b.place_of(from, Frame { wrap: false, ..frame }).1
-    let spaces = ""
-    for _ in 0..(frame.tab - col % frame.tab) { spaces.push(" ") }
-    b.insert(spaces, .Typing)
+    b.insert(std.text.repeat(" ", frame.tab - col % frame.tab), .Typing)
 }
 
 /// The first and last line the selection touches. A selection that ends at the start of a line does

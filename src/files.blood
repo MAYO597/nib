@@ -75,11 +75,10 @@ pub fn split_spot(path: str) -> (str, Option<(u64, u64)>) needs { std.sys.Fs } {
 }
 
 priv fn split_number(text: str) -> Option<(str, u64)> {
-    let at = text.len()
-    while at > 0 && text.byte(at - 1) != ':' { at -= 1 }
-    if at == 0 { return .None }
-    let .Some(number) = (try std.num.parse_u64(text[at..text.len()])).ok() else { return .None }
-    .Some((text[0..at - 1].clone(), number))
+    let last = after_last(text, ':')
+    if last.len() == text.len() { return .None }
+    let .Some(number) = (try std.num.parse_u64(last)).ok() else { return .None }
+    .Some((text[0..text.len() - last.len() - 1].clone(), number))
 }
 
 pub fn is_there(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.exists(path)).ok() ?? false }
@@ -89,11 +88,7 @@ pub fn is_folder(path: str) -> bool needs { std.sys.Fs } {
     (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))).ok() is .Some(stat) && stat.kind is .Dir
 }
 
-pub fn name_of(path: str) -> str {
-    let at = path.len()
-    while at > 0 && path.byte(at - 1) != '/' { at -= 1 }
-    path[at..path.len()].clone()
-}
+pub fn name_of(path: str) -> str { after_last(path, '/') }
 
 /// `folder` with the home folder as `~`.
 pub fn short_folder(folder: str, home: str) -> str {

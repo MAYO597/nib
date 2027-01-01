@@ -21,13 +21,14 @@ Every pull request runs the same commands.
 | File in `src/` | What it does |
 |---|---|
 | `main.blood` | starting, the terminal and the main loop |
-| `app.blood` | the state of nib, where the parts of the screen are, and the commands |
+| `app.blood` | the state of nib, and where the parts of the screen are |
+| `commands.blood`, `chord.blood`, `menu.blood` | every command with its name and key, the keys themselves, and the menus |
 | `keys.blood`, `mouse.blood` | what keys, clicks and drags do |
-| `view.blood`, `layout.blood` | drawing the screen, and where each character of a file is on it |
+| `view.blood`, `text_view.blood`, `layout.blood` | drawing the screen and the text, and where each character of a file is on it |
 | `buffer.blood`, `cursors.blood`, `columns.blood` | the text of a file, undo, selections, several cursors and blocks of columns |
 | `lines.blood`, `folds.blood`, `pins.blood` | commands for whole lines, folding, and bookmarks; what moves along with an edit |
 | `snippets.blood`, `macros.blood` | snippets, and recorded keys |
-| `tabs.blood`, `tree.blood` | the open files, the split view and the folder tree |
+| `tabs.blood`, `panel.blood`, `tree.blood` | the open files, the split view, the files panel and the folder tree |
 | `save.blood`, `ask.blood` | saving, copies of unsaved text, and the questions nib asks |
 | `find_bar.blood`, `search.blood` | the find and replace rows, and the search itself |
 | `prompt.blood`, `folder.blood`, `field.blood` | asking for a file, a line or a name, finding in a folder, and the line you type in |
@@ -37,6 +38,11 @@ Every pull request runs the same commands.
 | `files.blood`, `encoding.blood`, `memory.blood`, `sudo.blood` | reading and writing files, what nib keeps between runs, files only root may write |
 | `config.blood`, `settings.blood`, `theme.blood` | the settings file, the settings page, and the themes and their colors |
 | `clipboard.blood` | the clipboard |
+
+Each part of the screen is drawn in the file it belongs to, such as the find row in `find_bar.blood`.
+
+To add a command, give it a name in `Command`, a row in `standard_commands` and an arm in `App.run`, all in
+`commands.blood`. The compiler points at the other places that have to know about it.
 
 The tests are next to the code, in `*_tests.blood`. Most of them press keys and click on a screen in memory, so
 you can copy one and change it.
