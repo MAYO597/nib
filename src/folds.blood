@@ -1,0 +1,213 @@
+/// Folding blocks of lines away, and moving past them.
+namespace nib
+
+/// Lines `head + 1` to `last` are out of sight, behind line `head`.
+@derive(Copy, Eq, Show)
+pub struct Fold { pub head: u64, pub last: u64 }
+
+/// A Markdown heading of level 1 to 6.
+@derive(Copy, Eq, Show)
+pub struct Heading { pub line: u64, pub level: u64 }
+
+// What is in sight
+
+/// The fold behind line `line`.
+pub fn Buffer.fold_at(b: Buffer, line: u64) -> Option<Fold> {
+    for fold in b.folds { if fold.head == line { return .Some(fold) } }
+    .None
+}
+
+/// The fold that hides line `line`.
+pub fn Buffer.hidden_by(b: Buffer, line: u64) -> Option<Fold> {
+    for fold in b.folds { if line > fold.head && line <= fold.last { return .Some(fold) } }
+    .None
+}
+
+/// The next line in sight, if there is one.
+pub fn Buffer.line_below(b: Buffer, line: u64) -> Option<u64> {
+    let next = if b.fold_at(line) is .Some(fold) { fold.last + 1 } else { line + 1 }
+    if next < b.line_count() { .Some(next) } else { .None }
+}
+
+/// The line in sight before this one.
+pub fn Buffer.line_above(b: Buffer, line: u64) -> Option<u64> {
+    if line == 0 { .None } else { .Some(b.shown_line(line - 1)) }
+}
+
+/// `line`, or the line it is folded behind.
+pub fn Buffer.shown_line(b: Buffer, line: u64) -> u64 { if b.hidden_by(line) is .Some(fold) { fold.head } else { line } }
+
+/// Opens the fold that hides byte `at`.
+pub fn Buffer.uncover(mut b: Buffer, at: u64) {
+    if b.folds.is_empty() { return }
+    if b.hidden_by(b.line_of(at)) is .Some(hides) { b.folds = b.folds.filter { fold => fold != hides } }
+}
+
+/// Where the cursor goes instead of byte `at`, so that it does not walk into a fold.
+pub fn Buffer.beside_fold(b: Buffer, at: u64, forward: bool) -> u64 {
+    if b.folds.is_empty() { return at }
+    let .Some(fold) = b.hidden_by(b.line_of(at)) else { return at }
+    if forward && fold.last + 1 < b.line_count() { b.line_start(fold.last + 1) } else { b.line_end(fold.head) }
+}
+
+// Blocks
+
+/// The column where the text of `line` starts, or `None` when the line is blank.
+priv fn Buffer.indent_of(b: Buffer, line: u64) -> Option<u64> {
+    let end = b.line_end(line)
+    let col: u64 = 0
+    for at in b.line_start(line)..end {
+        let byte = b.text().byte(at)
+        if !is_blank(byte) { return .Some(col) }
+        col = if byte == '\t' { col + 4 - col % 4 } else { col + 1 }
+    }
+    .None
+}
+
+/// The headings of a Markdown file, and none in any other.
+pub fn Buffer.headings(b: Buffer) -> Vec<Heading> {
+    let found: Vec<Heading> = []
+    if !b.is_markdown() { return found }
+    let fenced = false
+    for line in 0..b.line_count() {
+        let text = b.line_text(line)
+        if is_fence(text) { fenced = !fenced }
+        let level = if fenced { 0 } else { heading_level(text) }
+        if level > 0 { found.push(Heading { line, level }) }
+    }
+    found
+}
+
+/// The block that starts at `line`: what belongs to a heading, or the lines below that are indented more.
+priv fn Buffer.block_from(b: Buffer, headings: Vec<Heading>, line: u64) -> Option<Fold> {
+    let last = line
+    let count = b.line_count()
+    let heading = headings.find_index { h => h.line == line }
+    if heading is .Some(i) {
+        last = count - 1
+        for h in headings.view_of()[i + 1..headings.len()] {
+            if h.level <= headings[i].level {
+                last = h.line - 1
+                break
+            }
+        }
+        while last > line && b.indent_of(last).is_none() { last -= 1 }
+    } else {
+        let .Some(indent) = b.indent_of(line) else { return .None }
+        for next in line + 1..count {
+            let .Some(deeper) = b.indent_of(next) else { continue }
+            if deeper <= indent { break }
+            last = next
+        }
+    }
+    if last > line { .Some(Fold { head: line, last }) } else { .None }
+}
+
+/// The block that can be folded behind `line`.
+pub fn Buffer.block_at(b: Buffer, line: u64) -> Option<Fold> { b.block_from(b.headings(), line) }
+
+/// Whether `line` only ends a block, and so belongs to the one above it.
+priv fn Buffer.closes_block(b: Buffer, line: u64) -> bool {
+    let text = b.line_text(line).trim().clone()
+    match text {
+        "" => false,
+        "end" | "fi" | "done" | "esac" => true,
+        _ => text.byte(0) is '}' | ')' | ']',
+    }
+}
+
+/// The smallest block around `line`.
+pub fn Buffer.block_around(b: Buffer, line: u64) -> Option<Fold> {
+    let headings = b.headings()
+    if b.block_from(headings, line) is .Some(block) { return .Some(block) }
+    // Only a line with less indent than all lines after it can have this one in its block. The line that
+    // closes a block has the same indent as its first one.
+    let closes = b.closes_block(line)
+    let least = (b.indent_of(line) ?? std.u64.MAX - 1) + (if closes { 1 } else { 0 })
+    for i in 1..=line {
+        let head = line - i
+        let heading = headings.find_index { h => h.line == head }
+        let .Some(indent) = b.indent_of(head) else { continue }
+        if indent >= least && heading.is_none() { continue }
+        if b.block_from(headings, head) is .Some(block) && (block.last >= line || (closes && block.last + 1 == line)) { return .Some(block) }
+        least = std.num.min<u64>(least, indent)
+    }
+    .None
+}
+
+// Commands
+
+/// Hides the lines of `block`, and brings the cursor out of them.
+priv fn Buffer.fold(mut b: Buffer, block: Fold) {
+    // A fold inside it goes along, and opening this one shows all of its lines.
+    let folds = b.folds.filter { fold => fold.head < block.head || fold.head > block.last }
+    folds.push(block)
+    folds.sort_by_key { fold => fold.head }
+    b.folds = folds
+    b.single()
+    if b.hidden_by(b.line_of(b.caret)).is_some() || b.hidden_by(b.line_of(b.anchor)).is_some() {
+        b.move_to(b.line_end(block.head), false)
+    }
+}
+
+/// Folds the block that starts at `line`, or opens it again. `false` when there is none.
+pub fn Buffer.toggle_fold(mut b: Buffer, line: u64) -> bool {
+    if b.fold_at(line) is .Some(open) {
+        b.folds = b.folds.filter { fold => fold != open }
+        return true
+    }
+    let .Some(block) = b.block_at(line) else { return false }
+    b.fold(block)
+    true
+}
+
+/// Folds or opens the block the cursor is in.
+pub fn App.toggle_fold(mut app: App) {
+    let line = app.file().line_of(app.file().caret)
+    let head = if app.file().fold_at(line).is_some() { line } else if app.file().block_around(line) is .Some(block) { block.head } else { line }
+    if !app.buffers[app.current].toggle_fold(head) { app.message = "No block to fold here" }
+    app.follow_cursor()
+}
+
+/// Opens all folds, or folds the largest blocks when there are none. A single block around everything,
+/// such as the title of a document, stays open.
+pub fn App.toggle_folds(mut app: App) {
+    let b = app.current
+    if !app.buffers[b].folds.is_empty() {
+        app.buffers[b].folds.clear()
+        return app.follow_cursor()
+    }
+    let headings = app.buffers[b].headings()
+    let (from, to) = (0u64, app.buffers[b].line_count() - 1)
+    let found: Vec<Fold> = []
+    loop {
+        let blocks: Vec<Fold> = []
+        let line = from
+        while line <= to {
+            if app.buffers[b].block_from(headings, line) is .Some(block) {
+                blocks.push(block)
+                line = block.last
+            }
+            line += 1
+        }
+        if blocks.is_empty() { break }
+        found = blocks
+        if found.len() > 1 { break }
+        from = found[0].head + 1
+        to = found[0].last
+    }
+    if found.is_empty() { app.message = "Nothing to fold in this file" }
+    for block in found { app.buffers[b].fold(block) }
+    app.follow_cursor()
+}
+
+// Drawing
+
+/// Says behind line `fold.head` of tab `tab`, from cell `x` up to `edge`, how much is folded. A click opens it.
+pub fn App.draw_fold(mut app: App, mut g: terminal.Grid, c: Palette, tab: u64, fold: Fold, x: u64, y: u64, edge: u64) {
+    let count = fold.last - fold.head
+    let label = if count == 1 { " ⋯ 1 line " } else { " ⋯ $count lines " }
+    let width = std.num.min<u64>(label.str_width(), less(edge, x))
+    put(mut g, x, y, width, label, pen(if app.hovered(x, y, width) { c.ink } else { c.dim }, c.hover))
+    app.zones.push(Zone { x, y, width, action: .Fold { tab, line: fold.head } })
+}

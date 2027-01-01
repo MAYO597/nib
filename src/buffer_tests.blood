@@ -275,7 +275,7 @@ test "words" {
 test "new text from outside keeps the cursor and can be undone" {
     let b = open("one\ntwo\nthree\n")
     b.move_to(9, false)
-    b.reload("zero\none\ntwo\nthree\n")
+    b.reload("zero\none\ntwo\nthree\n", .Utf8)
     assert b.position() == (4, 2)
     assert !b.changed
     assert b.undo()

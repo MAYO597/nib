@@ -23,7 +23,8 @@ pub layer Git.System: Git needs { std.sys.Process, std.sys.Fs } {
             command.timeout_ns = 2_000_000_000
             let ran = std.sys.run_bytes(command, MOST_BASE)?
             if ran.truncated || !(ran.status is .Code { code } && code == 0) { return .None }
-            (try std.text.from_utf8(ran.stdout)).ok()
+            let .Some((text, _)) = decode(ran.stdout) else { return .None }
+            .Some(text)
         } catch {
             std.sys.IoError { .. } => .None,
         }
@@ -32,7 +33,7 @@ pub layer Git.System: Git needs { std.sys.Process, std.sys.Fs } {
 
 /// Asks git about the files in sight that it was not asked about yet.
 pub fn App.tend_marks(mut app: App) needs { Git } {
-    for tab in [app.current, app.other ?? app.current] {
+    for tab in app.tabs_in_sight() {
         if app.buffers[tab].base_known { continue }
         let path = app.buffers[tab].path.clone()
         app.buffers[tab].set_base(if path.is_empty() { .None } else { Git.base(path) })
@@ -59,16 +60,9 @@ pub fn Buffer.mark_lines(mut b: Buffer) {
     b.marks = compare_lines(base, b.doc.to_str())
 }
 
+/// Where the lines of `text` start, and where one after the last would.
 priv fn lines_of(text: str) -> Vec<u64> {
-    let starts: Vec<u64> = [0]
-    let at: u64 = 0
-    loop {
-        let found = std.bytes.find_byte(text, at, text.len(), '\n')
-        if found >= text.len() { break }
-        at = found + 1
-        starts.push(at)
-    }
-    // Where a line after the last one would start.
+    let starts = line_starts(text)
     starts.push(text.len() + 1)
     starts
 }

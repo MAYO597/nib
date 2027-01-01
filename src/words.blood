@@ -5,6 +5,12 @@ priv const MOST_WORDS: u64 = 50
 /// Larger files are not looked through.
 priv const MOST_TEXT: u64 = 5_000_000
 
+/// Words to pick from. They go on with the word at the cursor, or may take the place of the misspelled one
+/// at `fixing`.
+pub struct Words { pub list: Vec<str> = [], pub picked: u64 = 0, pub fixing: Option<Stretch> = .None }
+
+pub fn Words.clear(mut w: Words) { w = Words {} }
+
 /// The start of the word the cursor is at the end of.
 priv fn Buffer.word_start(b: Buffer) -> u64 {
     let at = b.caret
@@ -14,9 +20,8 @@ priv fn Buffer.word_start(b: Buffer) -> u64 {
 
 /// Lists the words that go on with the one at the cursor. When the user `asked` and there is one
 /// such word, it is typed right away.
-pub fn App.suggest(mut app: App, asked: bool) {
+pub fn App.suggest(mut app: App, asked: bool) needs { std.sys.Fs } {
     app.words.clear()
-    app.word = 0
     let b = app.current
     let from = app.buffers[b].word_start()
     let start = app.buffers[b].text()[from..app.buffers[b].caret].clone()
@@ -24,10 +29,10 @@ pub fn App.suggest(mut app: App, asked: bool) {
         if asked { app.message = "Type the start of a word first" }
         return
     }
-    app.words = app.words_after(start, from)
+    app.words = Words { list: app.words_after(start, from) }
     if !asked { return }
-    if app.words.is_empty() { app.message = "No word starts with $start" }
-    if app.words.len() == 1 { app.take_word() }
+    if app.words.list.is_empty() { app.message = "No word starts with $start" }
+    if app.words.list.len() == 1 { app.take_word() }
 }
 
 /// The words in the open files that start with `start`: the nearest in this file first, then those
@@ -65,12 +70,12 @@ priv fn App.words_after(app: App, start: str, from: u64) -> Vec<str> {
 }
 
 /// Keys for the list of words. `false` when the key is not for it.
-pub fn App.key_words(mut app: App, key: Key, mods: u8) -> bool {
-    let count = app.words.len()
+pub fn App.key_words(mut app: App, key: Key, mods: u8) -> bool needs { std.sys.Fs } {
+    let count = app.words.list.len()
     if count == 0 || mods != 0 { return false }
     match key {
-        .Down => app.word = (app.word + 1) % count,
-        .Up => app.word = (app.word + count - 1) % count,
+        .Down => app.words.picked = (app.words.picked + 1) % count,
+        .Up => app.words.picked = (app.words.picked + count - 1) % count,
         .Enter | .Tab => app.take_word(),
         .Escape => app.words.clear(),
         _ => return false,
@@ -78,9 +83,13 @@ pub fn App.key_words(mut app: App, key: Key, mods: u8) -> bool {
     true
 }
 
-/// Types the picked word in place of its start.
-pub fn App.take_word(mut app: App) {
-    let word = app.words[app.word].clone()
+/// Types the picked word in place of its start, or of the misspelled one.
+pub fn App.take_word(mut app: App) needs { std.sys.Fs } {
+    let word = app.words.list[app.words.picked].clone()
+    if app.words.fixing is .Some(place) {
+        app.words.clear()
+        return app.take_fix(place, word)
+    }
     let from = app.file().word_start()
     let start = app.file().text()[from..app.file().caret].clone()
     app.words.clear()
@@ -89,5 +98,29 @@ pub fn App.take_word(mut app: App) {
         if at >= start.len() && b.text().is_char_boundary(at - start.len()) && b.text()[at - start.len()..at] == start {
             b.replace(at - start.len(), at, word, .None)
         }
+    }
+}
+
+// Drawing
+
+priv const WORDS_SHOWN: u64 = 8
+
+/// A small list right below the cursor, or above it at the bottom of the window.
+pub fn App.draw_words(mut app: App, mut g: terminal.Grid, c: Palette) {
+    let .Some((caret_x, caret_y)) = app.caret_cell else { return }
+    let count = std.num.min<u64>(app.words.list.len(), WORDS_SHOWN)
+    let first = less(app.words.picked + 1, count)
+    let width: u64 = 0
+    for i in first..first + count { width = std.num.max<u64>(width, app.words.list[i].str_width() + 2) }
+    width = std.num.min<u64>(width, 40)
+    let bottom = app.bottom()
+    let y = if caret_y + 1 + count <= bottom { caret_y + 1 } else { less(caret_y, count) }
+    let x = std.num.min<u64>(caret_x, less(app.cols, width + 4))
+    for i in 0..count {
+        let index = first + i
+        let style = if index == app.words.picked { pen(c.back, c.ink) } else { pen(c.ink, c.hit) }
+        fill(mut g, x, y + i, width, style)
+        let _ = terminal.put_str_fit(mut g, x + 1, y + i, width - 2, app.words.list[index], style, ui.tokens.Cut.Right)
+        app.zones.push(Zone { x, y: y + i, width, action: .Word { index } })
     }
 }

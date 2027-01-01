@@ -32,12 +32,13 @@ pub fn key_of(code: u32) -> Key {
 /// A key press. `code` is what the key types or a `terminal.KEY_*` code.
 pub fn App.key(mut app: App, code: u32, mods: u8) needs { std.sys.Fs, Clipboard } {
     app.calm_down()
+    app.note_key(code, mods)
     if app.asking.is_some() && app.key_answer(code, mods) { return }
     let had_menu = app.menu.is_some()
     app.menu = .None
     if app.wants.is_none() { app.node = "" }
     if app.key_words(key_of(code), mods) { return }
-    let had_words = !app.words.is_empty()
+    let had_words = !app.words.list.is_empty()
     app.words.clear()
     if code == terminal.KEY_ESCAPE {
         if !had_menu { app.step_back() }
@@ -58,7 +59,7 @@ pub fn App.key(mut app: App, code: u32, mods: u8) needs { std.sys.Fs, Clipboard 
         return app.run(command)
     }
     if mods == terminal.MOD_ALT && app.key_alt(plain) { return }
-    let typed = (mods & (terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SUPER)) == 0
+    let typed = types_itself(mods)
     if app.wants.is_some() { return app.key_prompt(key_of(code), typed) }
     if !(app.focus is .Text) { return app.key_search(code, mods, typed) }
     app.key_text(code, mods, typed)
@@ -72,7 +73,7 @@ priv fn App.step_back(mut app: App) {
         app.settings.taking = .Nothing
     } else if app.settings.open {
         app.settings.open = false
-    } else if !app.file().others.is_empty() {
+    } else if !app.file().others.is_empty() || app.file().in_snippet() {
         app.buffers[app.current].single()
     } else if app.wants.is_some() {
         app.cancel_prompt()
@@ -84,15 +85,6 @@ priv fn App.step_back(mut app: App) {
 /// A message makes room again for `● changed`, but `Saved` stays until the next edit.
 pub fn App.calm_down(mut app: App) {
     if app.file().changed || app.message != "Saved" { app.message = "" }
-}
-
-pub fn works_in_search(command: Command) -> bool {
-    match command {
-        .Save | .Find | .Replace | .Undo | .Redo | .Files | .Paste | .Quit
-            | .Open | .New | .SaveAs | .GoTo | .FindInFolder | .Wrap | .Tree | .Split | .OtherSide
-            | .Rename | .Trash | .Settings => true,
-        .Cut | .Copy | .Duplicate | .Delete | .SelectAll | .Comment | .SelectNext | .Bracket | .Complete => false,
-    }
 }
 
 /// Alt with a number or with Left or Right goes to a tab. In find, C, W and R change how to look and A
@@ -135,6 +127,7 @@ priv fn App.key_text(mut app: App, code: u32, mods: u8, typed: bool) {
     let b = app.current
     let page = std.num.max<u64>(frame.height, 2) - 1
     match key_of(code) {
+        .Left | .Right | .Up | .Down if alt && extend => app.grow_block(key_of(code)),
         .Left => app.buffers[b].each() { b => if ctrl { b.go_word_left(extend) } else { b.go_left(extend) } },
         .Right => app.buffers[b].each() { b => if ctrl { b.go_word_right(extend) } else { b.go_right(extend) } },
         .Up if alt => app.edit() { b => b.move_lines(false) },
@@ -160,7 +153,7 @@ priv fn App.key_text(mut app: App, code: u32, mods: u8, typed: bool) {
         .Backspace => app.edit_each() { b => if pairs { b.erase_pair() } else { b.erase_back() } },
         .Delete => app.edit_each() { b => b.erase_forward() },
         .Enter => app.edit_each() { b => b.new_line() },
-        .Tab => if typed {
+        .Tab => if typed && !app.buffers[b].next_stop(extend) && (extend || !app.expand_snippet()) {
             app.edit() { b =>
                 if extend {
                     b.outdent_lines(frame)
@@ -191,11 +184,12 @@ pub fn App.edit(mut app: App, change: (mut Buffer) -> ()) {
 }
 
 /// Pasted text from the terminal itself.
-pub fn App.paste(mut app: App, text: str) needs { std.sys.Fs } {
+pub fn App.paste(mut app: App, text: str) needs { std.sys.Fs, Clipboard } {
     let _ = app.put_off_restore()
     if app.settings.taking is .Color { return app.settings.typed.insert(first_line(text)) }
     if app.asking.is_some() || app.settings.open { return }
     app.calm_down()
+    app.note_paste(text)
     app.menu = .None
     if app.wants.is_some() { return app.key_prompt(.Text { text: first_line(text) }, true) }
     if app.focus is .Text { app.edit() { b => b.paste_each(text) } } else { app.type_in_search(first_line(text)) }

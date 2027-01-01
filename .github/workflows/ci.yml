@@ -39,6 +39,20 @@ jobs:
         with:
           name: nib-linux-x86_64
           path: nib
+      # Parts of Blood end up in the program, so its licenses go along.
+      - name: Pack the download
+        run: |
+          version=$(sed -n 's/^ *version: "\(.*\)"$/\1/p' package.blood)
+          name="nib-$version-linux-x86_64"
+          mkdir -p "$name/licenses/blood"
+          cp nib LICENSE "$name"
+          cp "$RUNNER_TEMP"/blood/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$name/licenses/blood"
+          tar -czf "$name.tar.gz" --owner=0 --group=0 "$name"
+          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: download
+          path: nib-*.tar.gz*
 
   macos:
     runs-on: macos-15
@@ -100,3 +114,27 @@ jobs:
         with:
           name: nib-windows-x86_64
           path: nib.exe
+
+  # A tag such as v0.1.0 puts the download on the releases page, with that part of the changelog.
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: download
+          path: download
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          test -f "download/nib-$version-linux-x86_64.tar.gz"
+          awk -v v="$version" '/^## /{on = ($2 == v); next} on' CHANGELOG.md > notes.md
+          grep -q . notes.md
+          gh release create "$GITHUB_REF_NAME" download/* --verify-tag --title "nib $version" --notes-file notes.md

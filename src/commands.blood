@@ -1,0 +1,232 @@
+/// Everything a shortcut, a button or a menu can do: the commands, their names and keys, and what they run.
+namespace nib
+
+/// What a shortcut can do.
+@derive(Copy, Eq, Show)
+pub enum Command {
+    Save, Find, Replace, Undo, Redo, Files, Cut, Copy, Paste, Duplicate, Delete, SelectAll, Quit, Open, New, SaveAs, GoTo, Comment,
+    SelectNext, FindInFolder, Bracket, Wrap, Tree, Complete, Split, OtherSide, Rename, Trash, Settings,
+    Commands, GoToFile, Recent, Symbols, Bookmark, NextBookmark, Bookmarks, Fold, FoldAll, Columns, Sort, Upper, Lower, Join,
+    Snippets, Record, Play, Spelling, Encoding, Preview
+}
+
+/// A command with its name in the settings file, what the menus and the settings page call it, and its shortcut.
+priv struct Binding { command: Command, name: str, label: str, chord: Chord }
+
+priv fn ctrl(command: Command, name: str, label: str, key: u32) -> Binding {
+    Binding { command, name: name.clone(), label: label.clone(), chord: Chord { code: key, mods: terminal.MOD_CTRL } }
+}
+
+priv fn alt(command: Command, name: str, label: str, key: u32) -> Binding {
+    Binding { command, name: name.clone(), label: label.clone(), chord: Chord { code: key, mods: terminal.MOD_ALT } }
+}
+
+/// A function key, F1 to F12.
+priv fn function(command: Command, name: str, label: str, number: u32) -> Binding {
+    Binding { command, name: name.clone(), label: label.clone(), chord: Chord { code: terminal.KEY_F1 + number - 1, mods: 0 } }
+}
+
+/// A command without a key. The settings can give it one.
+priv fn keyless(command: Command, name: str, label: str) -> Binding {
+    Binding { command, name: name.clone(), label: label.clone(), chord: Chord { code: 0, mods: 0 } }
+}
+
+/// Every command, in the order of the settings page.
+pub fn standard_commands() -> Vec<Binding> {
+    [
+        ctrl(.Save, "save", "Save", 's'),
+        ctrl(.Find, "find", "Find", 'f'),
+        ctrl(.Replace, "replace", "Replace", 'r'),
+        ctrl(.Undo, "undo", "Undo", 'z'),
+        ctrl(.Redo, "redo", "Redo", 'y'),
+        ctrl(.Files, "files", "Files panel", 'b'),
+        ctrl(.Cut, "cut", "Cut", 'x'),
+        ctrl(.Copy, "copy", "Copy", 'c'),
+        ctrl(.Paste, "paste", "Paste", 'v'),
+        ctrl(.Duplicate, "duplicate", "Duplicate line", 'd'),
+        ctrl(.Delete, "delete", "Delete line", 'k'),
+        ctrl(.SelectAll, "select_all", "Select all", 'a'),
+        ctrl(.Quit, "quit", "Quit", 'q'),
+        ctrl(.Open, "open", "Open", 'o'),
+        ctrl(.New, "new", "New file", 'n'),
+        ctrl(.GoTo, "go_to", "Go to line", 'g'),
+        ctrl(.Comment, "comment", "Comment line", '/'),
+        // Terminals cannot tell ctrl+shift+s from ctrl+s, or keep it for themselves.
+        alt(.SaveAs, "save_as", "Save as", 's'),
+        ctrl(.SelectNext, "select_next", "Select next match", 'e'),
+        ctrl(.Bracket, "bracket", "Go to other bracket", ']'),
+        ctrl(.Complete, "complete", "Complete word", ' '),
+        ctrl(.Split, "split", "Split view", '\\'),
+        alt(.FindInFolder, "find_in_folder", "Find in folder", 'f'),
+        alt(.Wrap, "toggle_wrap", "Wrap lines", 'z'),
+        alt(.Tree, "tree", "Folder tree", 'b'),
+        function(.OtherSide, "other_side", "Other side of split", 6),
+        function(.Rename, "rename", "Rename", 2),
+        alt(.Settings, "settings", "Settings", ','),
+        // Nothing is thrown away by a slip of the finger.
+        keyless(.Trash, "trash", "Move to trash"),
+        function(.Commands, "commands", "All commands", 1),
+        ctrl(.GoToFile, "go_to_file", "Go to file", 'p'),
+        alt(.Recent, "recent", "Recent files", 'o'),
+        ctrl(.Symbols, "symbols", "Go to function or heading", 't'),
+        alt(.Bookmark, "bookmark", "Set or clear bookmark", 'm'),
+        alt(.NextBookmark, "next_bookmark", "Next bookmark", 'n'),
+        keyless(.Bookmarks, "bookmarks", "Bookmarks"),
+        alt(.Fold, "fold", "Fold or open block", '-'),
+        alt(.FoldAll, "fold_all", "Fold or open all", '='),
+        keyless(.Columns, "columns", "Select as columns"),
+        keyless(.Sort, "sort", "Sort lines"),
+        alt(.Upper, "upper", "Upper case", 'u'),
+        alt(.Lower, "lower", "Lower case", 'l'),
+        alt(.Join, "join", "Join lines", 'j'),
+        keyless(.Snippets, "snippets", "Snippets"),
+        function(.Record, "record", "Record keys", 3),
+        function(.Play, "play", "Play recorded keys", 4),
+        function(.Spelling, "spelling", "Fix spelling", 7),
+        keyless(.Encoding, "encoding", "Encoding"),
+        alt(.Preview, "preview", "Markdown preview", 'p'),
+    ]
+}
+
+/// Whether a command does not need the cursor in the text, so that it also works while a field has the keys.
+pub fn works_in_search(command: Command) -> bool {
+    match command {
+        .Save | .Find | .Replace | .Undo | .Redo | .Files | .Paste | .Quit
+            | .Open | .New | .SaveAs | .GoTo | .FindInFolder | .Wrap | .Tree | .Split | .OtherSide
+            | .Rename | .Trash | .Settings | .Commands | .GoToFile | .Recent | .Symbols | .Bookmark | .NextBookmark
+            | .Bookmarks | .Fold | .FoldAll | .Record | .Play | .Encoding | .Preview => true,
+        .Cut | .Copy | .Duplicate | .Delete | .SelectAll | .Comment | .SelectNext | .Bracket | .Complete
+            | .Columns | .Sort | .Upper | .Lower | .Join | .Snippets | .Spelling => false,
+    }
+}
+
+pub fn App.run(mut app: App, command: Command) needs { std.sys.Fs, Clipboard } {
+    app.menu = .None
+    let open = app.wants
+    if !(command is .Paste) { app.close_prompt() }
+    if app.asking.is_some() { return }
+    // The files panel stays in sight beside the settings; the other commands are about the text.
+    if !(command is .Files | .Tree | .Settings) { app.settings.open = false }
+    match command {
+        .Save => { let _ = app.save(.Stay) },
+        .Find => {
+            let again = app.focus is .Text && app.file().has_selection()
+            if app.find_rows is .Closed || again { app.open_search() } else { app.close_search() }
+        },
+        .Replace => app.toggle_swap(),
+        .Undo => {
+            app.message = if app.buffers[app.current].undo() { "Undone" } else { "Nothing to undo" }
+            app.follow_cursor()
+        },
+        .Redo => {
+            app.message = if app.buffers[app.current].redo() { "Redone" } else { "Nothing to redo" }
+            app.follow_cursor()
+        },
+        .Files => app.panel = !app.panel,
+        .Cut => {
+            app.copy_out()
+            app.edit() { b => b.cut() }
+        },
+        .Copy => {
+            app.copy_out()
+            app.message = "Copied"
+        },
+        .Paste => app.paste_clipboard(),
+        .Duplicate => app.edit() { b => b.duplicate_lines() },
+        .Delete => app.edit() { b => b.delete_lines() },
+        .SelectAll => {
+            let end = app.file().len()
+            app.buffers[app.current].single()
+            app.buffers[app.current].select(0, end)
+        },
+        .Quit => app.try_quit(),
+        .Comment => app.toggle_comment(),
+        .SelectNext => {
+            if app.buffers[app.current].select_next() {
+                let count = app.file().others.len() + 1
+                if count > 1 { app.message = "$count selected" }
+                app.follow_cursor()
+            } else {
+                app.message = if app.file().has_selection() { "No more matches" } else { "No word here" }
+            }
+        },
+        .Bracket => if app.file().bracket_pair() is .Some((_, to)) {
+            app.buffers[app.current].single()
+            app.buffers[app.current].move_to(to, false)
+            app.show_cursor()
+        } else {
+            app.message = "No bracket pair here"
+        },
+        .Wrap => {
+            let wrap = !app.style(app.current).wrap
+            app.wrap_now = .Some(wrap)
+            app.message = if wrap { "Long lines wrap" } else { "Long lines scroll" }
+            app.follow_cursor()
+        },
+        .Tree => if app.tree && app.panel {
+            app.tree = false
+        } else {
+            app.panel = true
+            app.show_tree(app.root.clone())
+        },
+        .Complete => app.suggest(true),
+        .Split => app.toggle_split(),
+        .OtherSide => app.switch_side(),
+        .Trash => app.ask_trash(),
+        .Settings => app.toggle_settings(),
+        .GoTo => app.toggle_prompt(.Line, open),
+        .Open => app.toggle_prompt(.Open, open),
+        .New => app.toggle_prompt(.New, open),
+        .SaveAs => app.toggle_prompt(.SaveAs, open),
+        .FindInFolder => app.toggle_prompt(.Folder, open),
+        .Rename => app.toggle_prompt(.Rename, open),
+        .Commands => app.toggle_prompt(.Pick { from: .Commands }, open),
+        .GoToFile => app.toggle_prompt(.Pick { from: .Files }, open),
+        .Recent => app.toggle_prompt(.Pick { from: .Recent }, open),
+        .Symbols => app.toggle_prompt(.Pick { from: .Symbols }, open),
+        .Bookmarks => app.toggle_prompt(.Pick { from: .Bookmarks }, open),
+        .Snippets => app.toggle_prompt(.Pick { from: .Snippets }, open),
+        .Encoding => app.toggle_prompt(.Pick { from: .Encodings }, open),
+        .Bookmark => app.message = if app.buffers[app.current].toggle_bookmark() { "Bookmark set" } else { "Bookmark cleared" },
+        .NextBookmark => app.next_bookmark(),
+        .Fold => app.toggle_fold(),
+        .FoldAll => app.toggle_folds(),
+        .Columns => app.select_columns(),
+        .Sort => if app.buffers[app.current].sort_lines() { app.follow_cursor() } else { app.message = "Select the lines to sort first" },
+        .Upper => app.edit_each() { b => b.change_case(true) },
+        .Lower => app.edit_each() { b => b.change_case(false) },
+        .Join => app.edit_each() { b => b.join_lines() },
+        .Record => app.toggle_recording(),
+        .Play => app.play_keys(),
+        .Spelling => app.spelling.wanted = true,
+        .Preview => app.toggle_preview(),
+    }
+}
+
+pub fn App.toggle_comment(mut app: App) {
+    let first = app.file().line_text(0)
+    if comment_marks(app.file().name, first) is .Some((open, close)) {
+        app.edit() { b => b.toggle_comment(open, close) }
+    } else {
+        app.message = "This kind of file has no comments"
+    }
+}
+
+priv fn App.copy_out(mut app: App) needs { Clipboard } {
+    let text = app.file().copied_text()
+    if !Clipboard.write(text) { app.outbox = text.clone() }
+    app.clip = text
+}
+
+pub fn App.paste_clipboard(mut app: App) needs { std.sys.Fs, Clipboard } {
+    let text = match Clipboard.read() {
+        .Text { text } => text,
+        .Empty => "",
+        .Unavailable => app.clip.clone(),
+    }
+    if text.is_empty() {
+        app.message = "Nothing to paste"
+    } else {
+        app.paste(text)
+    }
+}

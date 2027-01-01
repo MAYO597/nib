@@ -1,0 +1,313 @@
+/// Checking the spelling of the words in sight with hunspell, in the language from the settings.
+namespace nib
+
+/// What came of a check.
+pub enum Checked { Unknown { words: Vec<str> }, Failed { why: str } }
+
+pub service Speller {
+    /// Those of `words` that the dictionary of `language` does not have.
+    fn check(language: str, words: Vec<str>) -> Checked
+    /// What `word` may have to be, the likeliest first.
+    fn suggest(language: str, word: str) -> Vec<str>
+}
+
+/// Starts hunspell with `mode`, gives it `input` and waits for its answer.
+priv fn ask_hunspell(mode: str, language: str, input: str) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.command("hunspell")
+    command.args = [mode.clone(), "-d", language.clone(), "-i", "utf-8"]
+    command.timeout_ns = 5_000_000_000
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Null, own_group: false, reset_sigpipe: true })?
+    // Without a dictionary hunspell stops before it reads, which its exit status tells.
+    let _ = try child.write_all(std.bytes.of_str(input))
+    child.close_stdin()
+    std.sys.IoChild.close(move child)?
+}
+
+pub layer Speller.Hunspell: Speller needs { std.sys.Process } {
+    fn check(language: str, words: Vec<str>) -> Checked {
+        try {
+            let ran = ask_hunspell("-l", language, "${std.text.join(words, "\n")}\n")?
+            if !(ran.status is .Code { code } && code == 0) { return .Failed { why: "hunspell has no dictionary for $language" } }
+            .Unknown { words: std.text.from_utf8_lossy(ran.stdout).lines() }
+        } catch {
+            std.sys.IoError { kind, .. } if kind is .NotFound => .Failed { why: "Checking spelling needs the program hunspell" },
+            std.sys.IoError { kind, .. } => .Failed { why: "hunspell: ${kind.message()}" },
+        }
+    }
+
+    fn suggest(language: str, word: str) -> Vec<str> {
+        try {
+            // `^` keeps hunspell from taking the line for a command.
+            read_suggestions(std.text.from_utf8_lossy(ask_hunspell("-a", language, "^$word\n")?.stdout))
+        } catch {
+            std.sys.IoError { .. } => [],
+        }
+    }
+}
+
+/// Reads the line `& WORD COUNT OFFSET: ONE, TWO` from what hunspell wrote.
+pub fn read_suggestions(answer: str) -> Vec<str> {
+    for line in answer.lines() {
+        if !line.starts_with("& ") { continue }
+        let .Some(at) = (try line.find(": ")).ok() else { continue }
+        return [word.trim().clone() for word in line[at + 2..line.len()].clone().split(",")]
+    }
+    []
+}
+
+pub struct Spelling {
+    /// Whether the words seen so far are right, by language and word.
+    priv known: Map<str, bool> = Map.new()
+    /// The user's own words, once they are read.
+    priv own: Option<Vec<str>> = .None
+    /// The languages that cannot be checked.
+    priv failed: Vec<str> = []
+    /// When the words in sight are checked, unless the text changes again.
+    priv due: u64 = 0
+    priv seen: Option<(u64, u64)> = .None
+    /// The user wants to go to a mistake. Only the main loop can run hunspell.
+    pub wanted: bool = false
+}
+
+priv const PAUSE_TO_CHECK: u64 = 400_000_000
+priv const ADD_WORD: str = "Add to my words"
+
+/// The language tab `tab` is checked in, if any.
+priv fn App.language(app: App, tab: u64) -> Option<str> {
+    let language = app.config.value_in(.Spell, app.buffers[tab].name)
+    if language == "off" || app.spelling.failed.contains(language) { .None } else { .Some(language) }
+}
+
+/// The word of `b` at `place` as dictionaries have it.
+priv fn Buffer.word_in(b: Buffer, place: Stretch) -> str { b.text()[place.from..place.to].clone().replace("’", "'") }
+
+/// What is known of a word, or `None` when it has to be checked.
+priv fn Spelling.is_right(s: Spelling, language: str, word: str) -> Option<bool> {
+    if s.own is .Some(own) && own.contains(word) { .Some(true) } else { s.known.lookup("$language $word") }
+}
+
+// Which words count
+
+/// The words in `line` that are worth a check: all of a plain text, all but code in Markdown, and only
+/// the comments in code.
+priv fn Buffer.words_to_check(mut b: Buffer, line: u64) -> Vec<Stretch> {
+    let spans: Vec<Span> = []
+    b.paint(line, mut spans)
+    let (start, end) = (b.line_start(line), b.line_end(line))
+    let found: Vec<Stretch> = []
+    match b.syntax() {
+        .Plain => find_words(b.text(), start, end, mut found),
+        .Markdown => if !b.painters[line].fenced && !is_fence(b.line_text(line)) {
+            let at = start
+            let code = false
+            while at <= end {
+                let tick = std.bytes.find_byte(b.text(), at, end, '`')
+                if !code { find_words(b.text(), at, tick, mut found) }
+                code = !code
+                at = tick + 1
+            }
+        },
+        .Shell | .Config | .Code => for span in spans {
+            // A flag of a command is dimmed too.
+            if !(span.weight is .Dim) || b.text().byte(start + span.start) == '-' { continue }
+            find_words(b.text(), start + span.start, start + span.end, mut found)
+        },
+    }
+    found
+}
+
+/// Finds the words in bytes `from..to`. Paths, addresses, numbers and names from code are no words.
+priv fn find_words(text: str, from: u64, to: u64, mut found: Vec<Stretch>) {
+    let at = from
+    while at < to {
+        while at < to && kind_of(text, at) is .Space { at = std.text.next_grapheme(text, at) }
+        let start = at
+        let plain = true
+        while at < to && !(kind_of(text, at) is .Space) {
+            let byte = text.byte(at)
+            let next = std.num.min<u64>(std.text.next_grapheme(text, at), to)
+            if byte is '/' | '\\' | '@' | '_' | '=' | '<' | '>' | '$' | '#' || (byte >= '0' && byte <= '9') { plain = false }
+            // `nib.toml` and `std::text`
+            if byte is '.' | ':' && next < to && (is_letter_at(text, next) || text.byte(next) == ':') { plain = false }
+            at = next
+        }
+        if plain { split_words(text, start, at, mut found) }
+    }
+}
+
+priv fn split_words(text: str, from: u64, to: u64, mut found: Vec<Stretch>) {
+    let at = from
+    while at < to {
+        let start = at
+        while at < to && is_letter_at(text, at) {
+            at = std.text.next_grapheme(text, at)
+            // As in `don't`.
+            let c = if at < to { std.text.decode_char(text, at) } else { break }
+            if c.c is '\'' | '’' && at + c.len < to && is_letter_at(text, at + c.len) { at += c.len }
+        }
+        if at == start {
+            at = std.text.next_grapheme(text, at)
+            continue
+        }
+        // One letter is no word, and capitals inside one make it a name or an abbreviation.
+        let second = std.text.next_grapheme(text, start)
+        let rest = text[second..at].clone()
+        if second < at && std.text.lower(rest) == rest { found.push(Stretch { from: start, to: at }) }
+    }
+}
+
+priv fn is_letter_at(text: str, at: u64) -> bool { std.text.Char.check(std.text.decode_char(text, at).c) is .Some(c) && std.text.is_alphabetic(c) }
+
+/// The words of `lines` that are not known yet, each once. The one at the cursor may not be finished.
+priv fn App.new_words(mut app: App, tab: u64, language: str, lines: Vec<u64>, typing: bool) -> Vec<str> {
+    let words: Vec<str> = []
+    let seen: Set<str> = Set.new()
+    for line in lines {
+        for place in app.buffers[tab].words_to_check(line) {
+            if typing && tab == app.current && place.to == app.file().caret { continue }
+            let word = app.buffers[tab].word_in(place)
+            if app.spelling.is_right(language, word).is_none() && seen.insert(word.clone()) { words.push(word) }
+        }
+    }
+    words
+}
+
+/// The misspelled words in `line`, as far as they were checked.
+pub fn App.mistakes_in(mut app: App, tab: u64, line: u64) -> Vec<Stretch> {
+    let .Some(language) = app.language(tab) else { return [] }
+    let found: Vec<Stretch> = []
+    for place in app.buffers[tab].words_to_check(line) {
+        let word = app.buffers[tab].word_in(place)
+        if app.spelling.is_right(language, word) == .Some(false) { found.push(place) }
+    }
+    found
+}
+
+/// Whether the cursor is at a misspelled word.
+pub fn App.at_mistake(mut app: App) -> bool {
+    let caret = app.file().caret
+    for place in app.mistakes_in(app.current, app.file().line_of(caret)) { if caret >= place.from && caret <= place.to { return true } }
+    false
+}
+
+// Checking
+
+/// Checks the new words in sight once the user pauses. Returns when it wants to be called again, like
+/// `tend_copies`.
+pub fn App.tend_spelling(mut app: App) -> u64 needs { Speller, std.sys.Fs } {
+    if app.spelling.wanted {
+        app.spelling.wanted = false
+        app.go_to_mistake()
+    }
+    for tab in app.tabs_in_sight() {
+        let .Some(language) = app.language(tab) else { continue }
+        let words = app.new_words(tab, language, app.buffers[tab].lines_in_sight(app.frame_of(tab).height), true)
+        if words.is_empty() { continue }
+        let now = (tab, app.buffers[tab].revision())
+        if app.spelling.seen != .Some(now) {
+            app.spelling.seen = .Some(now)
+            app.spelling.due = app.now + PAUSE_TO_CHECK
+        }
+        if app.now < app.spelling.due { return app.spelling.due }
+        app.check_words(language, words)
+    }
+    0
+}
+
+priv fn Buffer.lines_in_sight(b: Buffer, height: u64) -> Vec<u64> {
+    let lines: Vec<u64> = []
+    let line = b.top.line
+    while lines.len() < height {
+        lines.push(line)
+        let .Some(next) = b.line_below(line) else { break }
+        line = next
+    }
+    lines
+}
+
+/// Asks about `words`. When that does not work nib says so once, and leaves the language alone.
+priv fn App.check_words(mut app: App, language: str, words: Vec<str>) needs { Speller, std.sys.Fs } {
+    if app.spelling.own.is_none() { app.spelling.own = .Some(app.read_own_words()) }
+    match Speller.check(language, words) {
+        .Failed { why } => {
+            app.spelling.failed.push(language.clone())
+            app.message = why
+        },
+        .Unknown { words: unknown } => {
+            for word in words { app.spelling.known.insert("$language $word", true) }
+            // hunspell may take a word apart, and answers with parts of it then.
+            for word in unknown { if words.contains(word) { app.spelling.known.insert("$language $word", false) } }
+        },
+    }
+}
+
+/// Selects the misspelled word at the cursor or the next one, and lists what it may have to be.
+priv fn App.go_to_mistake(mut app: App) needs { Speller, std.sys.Fs } {
+    let b = app.current
+    // Perhaps there is a dictionary by now.
+    app.spelling.failed.clear()
+    let .Some(language) = app.language(b) else {
+        app.message = "Pick a language for spelling in the settings"
+        return
+    }
+    let words = app.new_words(b, language, [line for line in 0..app.file().line_count()], false)
+    if !words.is_empty() { app.check_words(language, words) }
+    // The reason is in the bottom bar.
+    if app.language(b).is_none() { return }
+    let (from, to) = app.file().selection()
+    let first: Option<Stretch> = .None
+    let next: Option<Stretch> = .None
+    for line in 0..app.file().line_count() {
+        for place in app.mistakes_in(b, line) {
+            if first.is_none() { first = .Some(place) }
+            let here = if from < to { place.from >= to } else { place.to >= to }
+            if next.is_none() && here { next = .Some(place) }
+        }
+        if next.is_some() { break }
+    }
+    let .Some(place) = (if next.is_some() { next } else { first }) else {
+        app.message = "No spelling mistakes"
+        return
+    }
+    app.buffers[b].single()
+    app.buffers[b].select(place.from, place.to)
+    app.show_cursor()
+    let choices = Speller.suggest(language, app.file().word_in(place))
+    choices.push(ADD_WORD.clone())
+    app.words = Words { list: choices, fixing: .Some(place) }
+}
+
+/// Writes `choice` in the place of the misspelled word, or keeps the word when that is what was picked.
+pub fn App.take_fix(mut app: App, place: Stretch, choice: str) needs { std.sys.Fs } {
+    if choice == ADD_WORD {
+        app.add_own_word(app.file().word_in(place))
+    } else {
+        app.edit() { b => b.replace(place.from, place.to, choice, .None) }
+    }
+}
+
+// The user's own words
+
+/// The file with them, a word on each line, or `""` without a home folder.
+priv fn App.own_words_file(app: App) -> str {
+    if app.config_path.is_empty() { "" } else { std.path.join(folder_of(app.config_path), "words") }
+}
+
+priv fn App.read_own_words(app: App) -> Vec<str> needs { std.sys.Fs } {
+    let text = (try std.sys.Fs.read_text(app.own_words_file())).ok() ?? ""
+    [line.trim().clone() for line in text.lines()]
+}
+
+priv fn App.add_own_word(mut app: App, word: str) needs { std.sys.Fs } {
+    let file = app.own_words_file()
+    let words = app.read_own_words()
+    if !words.contains(word) { words.push(word.clone()) }
+    try {
+        std.sys.Fs.make_dir_all(folder_of(file))?
+        save_file(file, std.bytes.of_str("${std.text.join(words, "\n")}\n"))?
+        app.message = "Added $word"
+    } catch {
+        std.sys.IoError { kind, .. } => app.message = "Not added: ${kind.message()}",
+    }
+    app.spelling.own = .Some(words)
+}

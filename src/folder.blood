@@ -7,6 +7,32 @@ priv const MOST_BYTES: u64 = 200_000_000
 priv const MOST_FILE_BYTES: u64 = 5_000_000
 pub const MOST_FOUND: u64 = 500
 
+/// The files in the folder at `root` and the folders in it, and whether there are more than `MOST_FILES`.
+/// Links are not followed, as they may lead back.
+pub fn files_below(root: str, hidden: bool) -> (Vec<str>, bool) needs { std.sys.Fs } {
+    let files: Vec<str> = []
+    let folders: Vec<str> = [root.clone()]
+    while (try folders.pop()).ok() is .Some(folder) {
+        let inside: Vec<str> = []
+        for entry in (try std.sys.Fs.list(folder)).ok() ?? [] {
+            if (entry.hidden || entry.name.starts_with(".")) && !hidden || entry.name is "node_modules" | ".git" { continue }
+            let path = std.path.join(folder, entry.name)
+            if entry.kind is .Dir { inside.push(path.clone()) }
+            if !(entry.kind is .File) { continue }
+            if files.len() == MOST_FILES { return (files, true) }
+            files.push(path)
+        }
+        // The last one goes first, so that folders come by name.
+        for i in 0..inside.len() { folders.push(inside[inside.len() - 1 - i].clone()) }
+    }
+    (files, false)
+}
+
+/// `path` as it is called from the folder at `root`.
+pub fn path_below(root: str, path: str) -> str {
+    if path.starts_with("$root/") { path[root.len() + 1..path.len()].clone() } else { path.clone() }
+}
+
 /// Throws away the results, which are about something else.
 pub fn App.forget_found(mut app: App) {
     app.prompt.shown.clear()
@@ -26,25 +52,18 @@ pub fn App.find_in_folder(mut app: App) needs { std.sys.Fs } {
         app.message = "Not a regular expression"
         return
     }
-    let folders: Vec<str> = [app.root.clone()]
+    let (paths, full) = files_below(app.root, false)
     let files: u64 = 0
     let bytes: u64 = 0
-    let full = false
-    while !full && (try folders.pop()).ok() is .Some(folder) {
-        let inside: Vec<str> = []
-        for entry in (try std.sys.Fs.list(folder)).ok() ?? [] {
-            if entry.hidden || entry.name.starts_with(".") || entry.name == "node_modules" { continue }
-            let path = std.path.join(folder, entry.name)
-            if entry.kind is .Dir { inside.push(path.clone()) }
-            if full || !(entry.kind is .File) { continue }
-            files += 1
-            let text = app.text_of(path)
-            bytes += text.len()
-            app.add_found(finder, path, text)
-            full = files >= MOST_FILES || bytes >= MOST_BYTES || app.prompt.shown.len() >= MOST_FOUND
+    for path in paths {
+        if bytes >= MOST_BYTES || app.prompt.shown.len() >= MOST_FOUND {
+            full = true
+            break
         }
-        // The last one goes first, so that folders come by name.
-        for i in 0..inside.len() { folders.push(inside[inside.len() - 1 - i].clone()) }
+        files += 1
+        let text = app.text_of(path)
+        bytes += text.len()
+        app.add_found(finder, path, text)
     }
     let count = app.prompt.shown.len()
     if count > 0 { app.prompt.picked = .Some(0) }
@@ -62,14 +81,14 @@ priv fn App.text_of(app: App, path: str) -> str needs { std.sys.Fs } {
     if app.tab_of(path) is .Some(tab) { return app.buffers[tab].text().to_owned() }
     let .Some(stat) = (try std.sys.Fs.stat(path)).ok() else { return "" }
     if stat.len > MOST_FILE_BYTES { return "" }
-    (try std.sys.Fs.read_text(path)).ok() ?? ""
+    if open_file(path) is .Text { text, .. } { text } else { "" }
 }
 
 /// Adds the lines of `text` with a match to the results.
 priv fn App.add_found(mut app: App, finder: Finder, path: str, text: str) {
     let hits = finder.all(text)
     if hits.is_empty() || std.bytes.find_byte(text, 0, text.len(), 0) < text.len() { return }
-    let name = if path.starts_with("${app.root}/") { path[app.root.len() + 1..path.len()].clone() } else { path.clone() }
+    let name = path_below(app.root, path)
     let line: u64 = 1
     let start: u64 = 0
     let last: u64 = 0
@@ -87,16 +106,13 @@ priv fn App.add_found(mut app: App, finder: Finder, path: str, text: str) {
         let end = std.num.min<u64>(std.bytes.find_byte(text, start, text.len(), '\n'), start + 300)
         let shown = text[start..text.floor_char_boundary(end)].trim().clone()
         let place = Place { path: path.clone(), line, hit }
-        app.prompt.shown.push(Entry { name: "$name:$line  $shown", folder: false, place: .Some(place) })
+        app.prompt.shown.push(Entry { name: "$name:$line  $shown", take: .Found { place } })
     }
 }
 
-/// Opens the file of result `index` and selects the match.
-pub fn App.go_to_found(mut app: App, index: u64, found: Place) needs { std.sys.Fs } {
-    app.prompt.picked = .Some(index)
+/// Opens the file of a result and selects the match.
+pub fn App.go_to_found(mut app: App, found: Place) needs { std.sys.Fs } {
     let (line, hit) = (found.line, found.hit)
-    // The prompt closes first, so that the match is brought into view in the room there is then.
-    app.close_prompt()
     if !app.open_path(found.path, .Some((line, 1))) { return }
     let b = app.current
     let text = app.buffers[b].text().to_owned()

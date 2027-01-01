@@ -3,10 +3,27 @@ namespace nib
 
 /// What a prompt is for.
 @derive(Copy, Eq, Show)
-pub enum Wants { Line, Open, New, SaveAs, Rename, Folder }
+pub enum Wants {
+    Line, Open, New, SaveAs, Rename, Folder
+    /// One of a list, by a part of its name.
+    Pick { from: Picks }
+}
 
-/// A row of the list: a file or folder, or a line that a folder search found at `place`.
-pub struct Entry { pub name: str, pub folder: bool, pub hidden: bool = false, pub place: Option<Place> = .None }
+/// A row of the list, with a `note` at its end.
+pub struct Entry { pub name: str, pub note: str = "", pub folder: bool = false, pub hidden: bool = false, pub take: Take = .Path }
+
+/// What happens when a row is taken.
+pub enum Take {
+    /// The name goes on with the path that is typed.
+    Path
+    Found { place: Place }
+    Run { command: Command }
+    Open { path: str }
+    /// Goes to a line of a tab, both counted from 0.
+    Go { tab: u64, line: u64 }
+    Insert { snippet: str }
+    Encode { encoding: Encoding }
+}
 
 /// Where a result of a folder search is: a line, and the bytes of the match.
 pub struct Place { pub path: str, pub line: u64, pub hit: Hit }
@@ -33,7 +50,7 @@ priv const FOUND_ROWS: u64 = 14
 pub fn App.list_room(app: App) -> u64 {
     let room = less(app.places().height, 2)
     if app.picking_first() { return room }
-    std.num.min<u64>(if app.wants == .Some(.Folder) { FOUND_ROWS } else { LIST_ROWS }, room)
+    std.num.min<u64>(if app.lists_files() { LIST_ROWS } else { FOUND_ROWS }, room)
 }
 
 /// The folder a prompt starts in: that of the right-clicked or the current file.
@@ -56,6 +73,7 @@ pub fn App.toggle_prompt(mut app: App, wants: Wants, closed: Option<Wants>) need
 priv fn App.open_prompt(mut app: App, wants: Wants) needs { std.sys.Fs } {
     let picked = first_line(app.file().selected())
     if !(app.find_rows is .Closed) { app.close_search() }
+    if wants is .Pick { from } { return app.open_picks(from) }
     let text = match wants {
         .Line => "",
         .Open | .New => app.short_path(app.near(), true),
@@ -65,7 +83,7 @@ priv fn App.open_prompt(mut app: App, wants: Wants) needs { std.sys.Fs } {
             app.short_path(app.file().path, false)
         },
         .Rename => name_of(app.subject()),
-        .Folder => picked,
+        _ => picked,
     }
     if wants is .Rename && text.is_empty() {
         app.message = "Save it first"
@@ -181,16 +199,20 @@ pub fn entries_of(path: str) -> Vec<Entry> needs { std.sys.Fs } {
     folders
 }
 
-pub fn App.key_prompt(mut app: App, key: Key, typed: bool) needs { std.sys.Fs } {
+pub fn App.key_prompt(mut app: App, key: Key, typed: bool) needs { std.sys.Fs, Clipboard } {
     match key {
         .Enter => return app.submit_prompt(),
         .Down => return app.pick(true),
         .Up => return app.pick(false),
-        .Tab => return if app.lists_files() { app.complete() },
+        .Tab => return if app.lists_files() { app.complete() } else { app.pick(true) },
         _ => {},
     }
     if !app.prompt.field.key(key, typed) { return }
-    if app.wants == .Some(.Folder) { app.forget_found() } else { app.update_list() }
+    match app.wants {
+        .Some(.Folder) => app.forget_found(),
+        .Some(.Pick { .. }) => app.narrow(),
+        _ => app.update_list(),
+    }
 }
 
 /// Picks the next or the previous entry of the list, and scrolls to it.
@@ -205,13 +227,6 @@ priv fn App.pick(mut app: App, down: bool) {
     app.prompt.picked = .Some(at)
     if at < app.prompt.top { app.prompt.top = at }
     if at >= app.prompt.top + room { app.prompt.top = at + 1 - room }
-}
-
-pub fn App.scroll_list(mut app: App, down: bool) {
-    let room = app.list_room()
-    let lines = app.config.number(.WheelLines)
-    let top = app.prompt.top
-    app.prompt.top = if down { std.num.min<u64>(top + lines, less(app.prompt.shown.len(), room)) } else { less(top, lines) }
 }
 
 /// Completes what is typed: with the picked entry, or as far as all entries agree.
@@ -238,19 +253,45 @@ priv fn App.type_path(mut app: App, text: str) needs { std.sys.Fs } {
     app.update_list()
 }
 
-/// Goes into the folder at `index` of the list, or opens the file.
-pub fn App.take_entry(mut app: App, index: u64) needs { std.sys.Fs } {
+/// Does what row `index` of the list is for.
+pub fn App.take_entry(mut app: App, index: u64) needs { std.sys.Fs, Clipboard } {
     if index >= app.prompt.shown.len() { return }
-    let found = app.prompt.shown[index].place.clone()
-    if found is .Some(place) { return app.go_to_found(index, place) }
-    let (folder, _) = halves(app.prompt.field.text)
     let entry = app.prompt.shown[index].clone()
+    app.prompt.picked = .Some(index)
+    // It closes first, so that what comes next is brought into view in the room there is then.
+    if !(entry.take is .Path) { app.close_prompt() }
+    match entry.take {
+        .Path => app.go_on_with(entry),
+        .Found { place } => app.go_to_found(place),
+        .Run { command } => app.run(command),
+        .Open { path } => { let _ = app.open_path(path, .None) },
+        .Go { tab, line } => {
+            if tab != app.current { app.show_tab(tab) }
+            app.go_to(line + 1, 1)
+        },
+        .Insert { snippet } => {
+            let frame = app.frame()
+            app.edit() { b =>
+                let (from, to) = b.selection()
+                b.insert_snippet(from, to, snippet, frame)
+            }
+        },
+        .Encode { encoding } => {
+            app.buffers[app.current].set_encoding(encoding)
+            app.message = if app.file().changed { "Counts when you save" } else { "" }
+        },
+    }
+}
+
+/// Goes into a folder of the list, or does with a file what the prompt is for.
+priv fn App.go_on_with(mut app: App, entry: Entry) needs { std.sys.Fs, Clipboard } {
+    let (folder, _) = halves(app.prompt.field.text)
     app.type_path("$folder${entry.name}${if entry.folder { "/" } else { "" }}")
     if !entry.folder { app.submit_prompt() }
 }
 
 /// Does what the prompt is for. It stays open when that does not work, so the text can be changed.
-pub fn App.submit_prompt(mut app: App) needs { std.sys.Fs } {
+pub fn App.submit_prompt(mut app: App) needs { std.sys.Fs, Clipboard } {
     let .Some(wants) = app.wants else { return }
     if app.prompt.picked is .Some(index) { return app.take_entry(index) }
     let text = app.prompt.field.text.clone()
@@ -267,6 +308,8 @@ pub fn App.submit_prompt(mut app: App) needs { std.sys.Fs } {
             }
         },
         .SaveAs => if app.typed_path(text) is .Some(path) { app.save_as(path) },
+        // Without a picked row there is none.
+        .Pick { .. } => app.message = "Nothing like that in the list",
     }
 }
 
@@ -282,7 +325,7 @@ priv fn App.typed_path(mut app: App, text: str) -> Option<str> needs { std.sys.F
     .None
 }
 
-priv fn App.submit_open(mut app: App, path: str) needs { std.sys.Fs } {
+priv fn App.submit_open(mut app: App, path: str) needs { std.sys.Fs, Clipboard } {
     let (file, spot) = split_spot(path)
     // The start of a name is enough. New is there to make a file.
     if spot.is_none() && !is_there(file) && !app.prompt.shown.is_empty() { return app.take_entry(0) }
@@ -307,7 +350,11 @@ priv fn App.submit_line(mut app: App, text: str) {
 
 priv fn App.save_as(mut app: App, path: str) needs { std.sys.Fs } {
     if app.tab_of(path) is .Some(tab) {
-        if tab == app.current { return app.run_save() }
+        if tab == app.current {
+            app.close_prompt()
+            let _ = app.save(.Stay)
+            return
+        }
         app.message = "${name_of(path)} is open in another tab"
         return
     }
@@ -327,6 +374,85 @@ priv fn App.save_as(mut app: App, path: str) needs { std.sys.Fs } {
         app.asking = .Some(.SaveOver { then })
         return
     }
-    let saved = app.write_file(then)
-    app.finish(saved, then)
+    app.write_if(true, then)
+}
+
+// Drawing
+
+/// How a prompt looks: its label, what it says while nothing is typed, and what Enter does. A `wide` one
+/// lists paths or lines of text.
+priv struct Form { label: str, hint: str, go: str, wide: bool = false }
+
+priv fn App.form(app: App, wants: Wants) -> Form {
+    match wants {
+        .Line => Form { label: "line ›", hint: "15, or 15:3 for a character", go: "go" },
+        .Open => Form { label: "open ›", hint: "type a path", go: "open" },
+        .New => Form { label: "new ›", hint: "type a path", go: "create" },
+        .SaveAs => Form { label: "save ›", hint: "type a path", go: "save" },
+        .Rename => Form { label: "name ›", hint: "type a name", go: "rename" },
+        .Folder => Form {
+            label: "find ›", hint: "search all files in ${short_folder(app.root, app.home)}",
+            go: if app.prompt.shown.is_empty() { "find" } else { "open" }, wide: true,
+        },
+        .Pick { from: .Commands } => Form { label: "run ›", hint: "type a part of a command", go: "run" },
+        .Pick { from: .Files | .Recent } => Form { label: "file ›", hint: "type a part of a path", go: "open", wide: true },
+        .Pick { from: .Symbols } => Form { label: "jump ›", hint: "type a part of a name", go: "go" },
+        .Pick { from: .Bookmarks } => Form { label: "mark ›", hint: "type a part of a line", go: "go", wide: true },
+        .Pick { from: .Snippets } => Form { label: "add ›", hint: "type a part of a name", go: "insert" },
+        .Pick { from: .Encodings } => Form { label: "code ›", hint: "type a part of a name", go: "change" },
+    }
+}
+
+pub fn App.draw_prompt(mut app: App, mut g: terminal.Grid, c: Palette, wants: Wants) {
+    let y = app.bottom() + 1
+    let form = app.form(wants)
+    let x = less(app.cols, button_width(form.go, "Enter") + button_width("cancel", "Esc") + 3)
+    let options = wants is .Folder && app.cols > 99
+    if options { x -= HOW_WIDTH }
+    app.zones.push(Zone { x: 0, y, width: x, action: .PromptField })
+    draw_field(mut g, c, y, less(x, 2), form.label, form.hint, app.prompt.field, true)
+    if options { x = app.draw_how(mut g, c, x, y) }
+    x += app.button(mut g, c, x, y, form.go, "Enter", .PromptGo) + 1
+    let _ = app.button(mut g, c, x, y, "cancel", "Esc", .PromptClose)
+    app.draw_list(mut g, c, if form.wide { WIDE_LIST } else { LIST_WIDTH })
+}
+
+priv const LIST_WIDTH: u64 = 44
+priv const WIDE_LIST: u64 = 120
+
+/// The rows to pick from, in a box above the prompt of at most `wanted` columns.
+priv fn App.draw_list(mut app: App, mut g: terminal.Grid, c: Palette, wanted: u64) {
+    let count = app.prompt.shown.len()
+    let rows = std.num.min<u64>(count, app.list_room())
+    let width = std.num.min<u64>(wanted, less(app.cols, 9))
+    if rows == 0 || width < 8 { return }
+    let x: u64 = 7
+    let y = app.bottom() - rows - 2
+    app.prompt.top = std.num.min<u64>(app.prompt.top, count - rows)
+    let top = app.prompt.top
+    app.draw_box(mut g, c, x, y, width, rows)
+    if count > rows {
+        let part = " ${top + 1}–${top + rows} of $count "
+        put(mut g, x + less(width, part.str_width() + 2), y + rows + 1, width, part, pen(c.dim, c.back))
+    }
+    for i in 0..rows {
+        let row = y + 1 + i
+        let inner = width - 2
+        let picked = app.prompt.picked == .Some(top + i)
+        let back = if picked { c.ink } else if app.hovered(x + 1, row, inner) { c.hover } else { c.back }
+        let style = pen(if picked { c.back } else { c.ink }, back)
+        fill(mut g, x + 1, row, inner, style)
+        let name = printable(app.prompt.shown[top + i].name)
+        if app.prompt.shown[top + i].folder { name.push("/") }
+        let note = printable(app.prompt.shown[top + i].note)
+        let room = less(inner, 2)
+        // A note is there as far as the name leaves room for it.
+        let space = less(room, name.str_width() + 2)
+        if !note.is_empty() && space > 0 {
+            let size = std.num.min<u64>(note.str_width(), space)
+            let _ = terminal.put_str_fit(mut g, x + 2 + room - size, row, size, note, pen(if picked { c.on_dim } else { c.dim }, back), ui.tokens.Cut.Right)
+        }
+        let _ = terminal.put_str_fit(mut g, x + 2, row, room, name, style, ui.tokens.Cut.Right)
+        app.zones.push(Zone { x: x + 1, y: row, width: inner, action: .Pick { index: top + i } })
+    }
 }

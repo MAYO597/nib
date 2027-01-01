@@ -4,7 +4,7 @@ namespace nib
 priv const USAGE: str = "usage: nib [FILE[:LINE] | FOLDER | -]...\n\nOpens each file in a tab, at the line if there is one. A file that does not exist yet is made when you save it.\nWithout a file, nib lists the files in this or the given folder to pick from. With - it opens what is piped in.\nSettings are in "
 
 pub fn main() -> u8 {
-    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, WinShell, Clipboard.System, Git.System, Trash.System } {
+    provide { std.sys.Host, std.sys.FsSys, std.os.Libc, std.os.ExitCleanup, terminal.HostSys, WinShell, Clipboard.System, Git.System, Speller.Hunspell, Trash.System } {
         try { start()? } catch {
             std.sys.IoError { path, kind } => {
                 std.sys.Stdio.eprintln("nib: ${printable(path)}: ${kind.message()}")
@@ -16,7 +16,7 @@ pub fn main() -> u8 {
 
 priv fn start() -> u8
     needs {
-        std.sys.Fs, std.sys.FsSys, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Signals, std.sys.Clock, Clipboard, Git, Trash, WinShell, std.os.Libc, std.os.ExitCleanup, terminal.HostSys,
+        std.sys.Fs, std.sys.FsSys, std.sys.Env, std.sys.Stdio, std.sys.Process, std.sys.Signals, std.sys.Clock, Clipboard, Git, Speller, Trash, WinShell, std.os.Libc, std.os.ExitCleanup, terminal.HostSys,
     }
     fails { std.sys.IoError }
 {
@@ -26,83 +26,22 @@ priv fn start() -> u8
         return 0
     }
     let home = clean_home(std.sys.home_dir() ?? "")
-    let files: Vec<Buffer> = []
-    let spots: Vec<Option<(u64, u64)>> = []
     let here = clean_path(std.sys.cwd()?)
-    let root = here.clone()
-    // Keys come from the terminal itself when standard input is a pipe.
-    let keys: i32 = 0
-    let piped = false
-    for given in paths {
-        if given == "-" {
-            if piped { continue }
-            piped = true
-            if std.sys.Stdio.is_tty(0) {
-                std.sys.Stdio.eprintln("nib: nothing is piped in")
-                return 2
-            }
-            let text = try { std.sys.Stdio.read_all_bytes(std.u64.MAX)?.to_str()? } catch {
-                std.Malformed { .. } => {
-                    std.sys.Stdio.eprintln("nib: what is piped in $NOT_TEXT")
-                    return 1
-                },
-                e => fail e,
-            }
-            match std.os.target() {
-                .Windows => if !keys_from_console() {
-                    std.sys.Stdio.eprintln("nib: needs a terminal")
-                    return 1
-                },
-                // macOS cannot wait for keys on /dev/tty, but it can on the terminal nib writes to.
-                .MacOs => keys = 1,
-                _ => keys = std.os.into_raw(std.sys.Fs.open("/dev/tty", std.sys.OpenHow.ReadWrite)?),
-            }
-            spots.push(.None)
-            files.push(Buffer.untitled(text))
-            continue
-        }
-        let (path, spot) = split_spot(path_from(here, given))
-        let clean = clean_path(path)
-        if is_folder(clean) {
-            root = clean
-            continue
-        }
-        let twice = false
-        for b in files { if clean_path(b.path) == clean { twice = true } }
-        if twice { continue }
-        let text = match open_file(path) {
-            .Text { text } => text,
-            .New => "",
-            .Refused { why } => {
-                std.sys.Stdio.eprintln("nib: ${printable(given)}: $why")
-                return 1
-            },
-        }
-        let folder = folder_of(clean)
-        spots.push(spot)
-        files.push(Buffer.new(path, name_of(clean), short_folder(folder, home), text))
+    let given = match read_given(paths, here, home)? {
+        .Ok(given) => given,
+        .Err(refused) => {
+            std.sys.Stdio.eprintln("nib: ${refused.why}")
+            return refused.status
+        },
     }
     let config_path = settings_file(home)
     let config = read_config(config_path)
-    let pid = std.os.current_pid().to_u64()
-    let memory = Memory.at(state_folder(), home, pid)
-    let current: u64 = 0
-    if paths.is_empty() && config.value(.Start) == "last" && memory is .Some(r) {
-        let (last, at) = r.last_open()
-        for i in 0..last.len() {
-            // A file that is gone or is no text any more is left out.
-            let .Text { text } = open_file(last[i]) else { continue }
-            if i <= at { current = files.len() }
-            spots.push(.None)
-            files.push(Buffer.new(last[i], name_of(last[i]), short_folder(folder_of(last[i]), home), text))
-        }
-    }
+    let memory = Memory.at(state_folder(), home, std.os.current_pid().to_u64())
+    if paths.is_empty() && config.value(.Start) == "last" && memory is .Some(r) { given.add_last(r, home) }
     // Without a file there is an empty text, and a list of files over it unless the settings say otherwise.
-    let pick = files.is_empty()
-    if pick {
-        spots.push(.None)
-        files.push(Buffer.untitled(""))
-    }
+    let pick = given.files.is_empty()
+    if pick { given.add(Buffer.untitled(""), .None) }
+    let Given { files, spots, root, keys, current } = given
     // The window's size follows when the terminal is set up.
     let app = App.new(move config, move files, 80, 24)
     app.memory = memory
@@ -138,12 +77,81 @@ priv fn start() -> u8
         }
         spots.clear()
         let problem = "nib has no folder for its copy"
-        if app.memory is .Some(r) { problem = save_with_sudo(r.copy_of(app.buffers[app.current].path), app.target()) }
+        if app.memory is .Some(r) { problem = save_with_sudo(r.handed_off(app.buffers[app.current].path), app.target()) }
         app.end_sudo(problem)
         if app.done {
             app.let_go()
             return 0
         }
+    }
+}
+
+/// What to start with.
+priv struct Given {
+    files: Vec<Buffer> = []
+    /// Where to go in each of the files.
+    spots: Vec<Option<(u64, u64)>> = []
+    /// The folder whose files are listed.
+    root: str
+    /// Where the keys come from: the terminal itself when standard input is a pipe.
+    keys: i32 = 0
+    piped: bool = false
+    current: u64 = 0
+}
+
+/// Why nib does not start, and its exit status.
+priv struct NotGiven { status: u8, why: str }
+
+priv fn Given.add(mut g: Given, move file: Buffer, spot: Option<(u64, u64)>) {
+    g.files.push(file)
+    g.spots.push(spot)
+}
+
+/// Opens what the command line names: files, a folder to pick from, or `-` for what is piped in.
+priv fn read_given(paths: Vec<str>, here: str, home: str) -> Result<Given, NotGiven> needs { std.sys.Fs, std.sys.Stdio, WinShell } fails { std.sys.IoError } {
+    let g = Given { root: here.clone() }
+    for given in paths {
+        if given == "-" {
+            if g.piped { continue }
+            g.piped = true
+            if std.sys.Stdio.is_tty(0) { return .Err(NotGiven { status: 2, why: "nothing is piped in" }) }
+            let .Some((text, _)) = decode(std.sys.Stdio.read_all_bytes(std.u64.MAX)?) else {
+                return .Err(NotGiven { status: 1, why: "what is piped in $NOT_TEXT" })
+            }
+            match std.os.target() {
+                .Windows => if !keys_from_console() { return .Err(NotGiven { status: 1, why: "needs a terminal" }) },
+                // macOS cannot wait for keys on /dev/tty, but it can on the terminal nib writes to.
+                .MacOs => g.keys = 1,
+                _ => g.keys = std.os.into_raw(std.sys.Fs.open("/dev/tty", std.sys.OpenHow.ReadWrite)?),
+            }
+            g.add(Buffer.untitled(text), .None)
+            continue
+        }
+        let (path, spot) = split_spot(path_from(here, given))
+        let clean = clean_path(path)
+        if is_folder(clean) {
+            g.root = clean
+            continue
+        }
+        let twice = false
+        for b in g.files { if clean_path(b.path) == clean { twice = true } }
+        if twice { continue }
+        match open_file(path) {
+            .Text { text, encoding } => g.add(Buffer.at_path(path, home, text, encoding), spot),
+            .New => g.add(Buffer.at_path(path, home, ""), spot),
+            .Refused { why } => return .Err(NotGiven { status: 1, why: "${printable(given)}: $why" }),
+        }
+    }
+    .Ok(g)
+}
+
+/// Adds the files that were open last time. One that is gone or is no text any more is left out.
+priv fn Given.add_last(mut g: Given, memory: Memory, home: str) needs { std.sys.Fs } {
+    let (paths, at) = memory.last_open()
+    for i in 0..paths.len() {
+        let .Text { text, encoding } = open_file(paths[i]) else { continue }
+        if i <= at { g.current = g.files.len() }
+        g.add(Buffer.at_path(paths[i], home, text, encoding), .None)
     }
 }
 
@@ -171,7 +179,7 @@ priv fn settings_file(home: str) -> str needs { std.sys.Env } {
 priv fn read_config(path: str) -> Config needs { std.sys.Fs } {
     if path.is_empty() { return Config.standard() }
     match open_file(path) {
-        .Text { text } => Config.parse(text),
+        .Text { text, .. } => Config.parse(text),
         .New => Config.standard(),
         .Refused { why } => {
             let config = Config.standard()
@@ -194,7 +202,7 @@ priv enum Ended { Done, Lost, NoTerminal, Sudo }
 
 /// Runs nib on the terminal, with the keys from descriptor `keys`. `spots` has where to start in each file, the first time.
 priv fn edit(mut app: App, spots: Vec<Option<(u64, u64)>>, keys: i32) -> Ended
-    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Clipboard, Git, Trash, std.os.Libc, std.os.ExitCleanup, terminal.HostSys }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Clock, Clipboard, Git, Speller, Trash, std.os.Libc, std.os.ExitCleanup, terminal.HostSys }
 {
     let host = terminal.host_open_fds(keys, 1, terminal.HostOptions { mouse: app.config.is_on(.Mouse) })
     if !host.is_tty() {
@@ -216,7 +224,7 @@ priv fn edit(mut app: App, spots: Vec<Option<(u64, u64)>>, keys: i32) -> Ended
         frame += 1
         app.now = std.perf.now_ns()
         app.clock = std.time.wall_ns()
-        let due = sooner(app.tend_files(), app.tend_copies())
+        let due = sooner(sooner(app.tend_files(), app.tend_copies()), app.tend_spelling())
         app.tend_session()
         app.tend_marks()
         app.tend_trash()
@@ -265,7 +273,7 @@ pub fn App.event(mut app: App, event: terminal.Event, received: [u8]) needs { st
             let shortcut = (mods & terminal.MOD_CTRL) != 0 && code > 127 && code < 57344
             app.key(if shortcut { us_key ?? code } else { code }, mods)
         },
-        .Mouse { kind, button, col, row, .. } => app.mouse(kind, button, col.to_u64(), row.to_u64()),
+        .Mouse { kind, button, col, row, mods, .. } => app.mouse(kind, button, col.to_u64(), row.to_u64(), mods),
         .Paste { span } => {
             let from = span.off.to_u64()
             app.paste(std.text.from_utf8_lossy(received[from..from + span.len.to_u64()]))

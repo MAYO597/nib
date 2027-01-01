@@ -1,0 +1,249 @@
+namespace nib
+
+priv const FLAT: Frame = Frame { width: 40, height: 10 }
+priv const CODE: str = "fn a() {\n    one\n\n    if x {\n        two\n    }\n}\n\nfn b() {\n    three\n}\n"
+
+priv fn named(name: str, text: str) -> Buffer { Buffer.new("/t/$name", name, "/t", text) }
+
+/// An app with one file in a window of 60 by 14, without the list of files.
+priv fn small_app(name: str, text: str) -> App { App.new(Config.parse("files = false\n"), [named(name, text)], 60, 14) }
+
+priv fn with_alt(mut app: App, code: u32, more: u8) needs { std.sys.Fs, Clipboard } { app.key(code, terminal.MOD_ALT | more) }
+
+// Folding
+
+test "blocks go by indent, and by headings in Markdown" {
+    let b = named("a.rs", CODE)
+    assert b.block_at(0) == .Some(Fold { head: 0, last: 5 })
+    assert b.block_at(3) == .Some(Fold { head: 3, last: 4 })
+    assert b.block_at(1).is_none()
+    assert b.block_at(2).is_none()
+    assert b.block_around(4) == .Some(Fold { head: 3, last: 4 })
+    // The bracket that closes a block belongs to it.
+    assert b.block_around(5) == .Some(Fold { head: 3, last: 4 })
+    assert b.block_around(6) == .Some(Fold { head: 0, last: 5 })
+    assert b.block_around(7).is_none()
+    let md = named("a.md", "# One\ntext\n## Two\n```\n# no heading\n```\n\n# Three\nlast\n")
+    assert md.block_at(0) == .Some(Fold { head: 0, last: 5 })
+    assert md.block_at(2) == .Some(Fold { head: 2, last: 5 })
+    assert md.block_at(4).is_none()
+    assert md.block_around(8) == .Some(Fold { head: 7, last: 8 })
+}
+
+test "the cursor steps over a fold, and a jump into it opens it" {
+    let b = named("a.rs", CODE)
+    b.move_to(0, false)
+    assert b.toggle_fold(0)
+    b.go_rows(true, 1, false, FLAT)
+    assert b.position().0 == 7
+    b.go_rows(false, 1, false, FLAT)
+    assert b.position().0 == 1
+    b.go_end(false)
+    b.go_right(false)
+    assert b.position() == (7, 1)
+    b.go_left(false)
+    assert b.position() == (1, 9)
+    assert b.line_below(0) == .Some(6)
+    assert b.line_above(6) == .Some(0)
+    b.move_to(b.line_start(4), false)
+    b.reveal(b.caret, b.caret, FLAT)
+    assert b.folds.is_empty()
+}
+
+test "folding takes the cursor along, and edits move folds" {
+    let b = named("a.rs", CODE)
+    b.move_to(b.line_start(4) + 3, false)
+    assert b.toggle_fold(3)
+    assert b.caret == b.line_end(3)
+    b.move_to(0, false)
+    b.insert("// top\n", .None)
+    assert b.folds.len() == 1
+    assert b.folds[0] == Fold { head: 4, last: 5 }
+    assert b.undo()
+    assert b.folds[0] == Fold { head: 3, last: 4 }
+    // A change in the number of its own lines opens it.
+    b.replace(b.line_start(4), b.line_start(5), "", .None)
+    assert b.folds.is_empty()
+}
+
+test "folding all and opening all" {
+    let app = small_app("a.rs", CODE)
+    app.toggle_folds()
+    assert app.file().folds.len() == 2
+    let g = drawn(mut app)
+    assert screen_row(g, 2).contains("1  fn a() {  ⋯ 5 lines")
+    assert screen_row(g, 3).contains("7  }")
+    assert screen_row(g, 5).contains("fn b() {  ⋯ 1 line")
+    app.toggle_folds()
+    assert app.file().folds.is_empty()
+    // The title around everything stays open.
+    let doc = small_app("a.md", "# Title\n\n## One\na\n\n## Two\nb\n")
+    doc.toggle_folds()
+    assert doc.file().folds.len() == 2
+    assert doc.file().folds[0].head == 2
+}
+
+// Bookmarks
+
+test "bookmarks stay with their lines" {
+    let b = open("a\nb\nc\nd\n")
+    b.move_to(4, false)
+    assert b.toggle_bookmark()
+    b.move_to(0, false)
+    b.insert("x\ny\n", .None)
+    assert b.bookmarks[0] == 4
+    b.move_to(b.line_start(4), false)
+    b.delete_lines()
+    assert b.bookmarks.is_empty()
+    assert b.toggle_bookmark()
+    assert !b.toggle_bookmark()
+}
+
+test "the next bookmark is further down, in another tab, or back at the top" {
+    let app = App.new(Config.standard(), [open("a\nb\nc\n"), named("b.txt", "1\n2\n")], 80, 20)
+    app.next_bookmark()
+    assert app.message == "No bookmarks yet: alt+m sets one"
+    app.buffers[0].bookmarks = [0, 2]
+    app.buffers[1].bookmarks = [1]
+    app.next_bookmark()
+    assert (app.current, app.file().position().0) == (0, 3)
+    app.next_bookmark()
+    assert (app.current, app.file().position().0) == (1, 2)
+    app.next_bookmark()
+    assert (app.current, app.file().position().0) == (0, 1)
+    assert screen_row(drawn(mut app), 2).contains("1◆")
+}
+
+// Lines
+
+test "sorting lines, and the other way around" {
+    let b = open("pear\nApple\nbanana\nend\n")
+    b.select(2, 14)
+    assert b.sort_lines()
+    assert b.text() == "Apple\nbanana\npear\nend\n"
+    assert b.selected() == "Apple\nbanana\npear"
+    assert b.sort_lines()
+    assert b.text() == "pear\nbanana\nApple\nend\n"
+    assert b.undo() && b.undo()
+    assert b.text() == "pear\nApple\nbanana\nend\n"
+    b.move_to(0, false)
+    assert !b.sort_lines()
+}
+
+test "joining lines" {
+    let b = open("one  \n   two\n\nthree")
+    b.move_to(1, false)
+    b.join_lines()
+    assert b.text() == "one two\n\nthree"
+    b.select(0, b.len())
+    b.join_lines()
+    assert b.text() == "one two three"
+    b.join_lines()
+    assert b.text() == "one two three"
+}
+
+test "capitals and small letters" {
+    let b = open("één straße here")
+    b.move_to("é".len(), false)
+    b.change_case(true)
+    assert b.text() == "ÉÉN straße here"
+    b.select(0, b.len())
+    b.change_case(false)
+    assert b.text() == "één straße here"
+    assert b.selected() == b.text()
+}
+
+// Columns
+
+test "a block of columns skips the lines that are too short" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = small_app("a.txt", "one 11\ntwo\nsix 22\n")
+        app.buffers[0].move_to(4, false)
+        for _ in 0..2 { with_alt(mut app, terminal.KEY_DOWN, terminal.MOD_SHIFT) }
+        for _ in 0..2 { with_alt(mut app, terminal.KEY_RIGHT, terminal.MOD_SHIFT) }
+        assert app.file().others.len() == 1
+        type_keys(mut app, "x")
+        assert app.file().text() == "one x\ntwo\nsix x\n"
+        press_ctrl(mut app, 'z')
+        assert app.file().text() == "one 11\ntwo\nsix 22\n"
+    }
+}
+
+test "a selection becomes a block, and alt with the mouse drags one" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = small_app("a.txt", "abcd\nefgh\nijkl\n")
+        app.buffers[0].select(1, 13)
+        app.run(.Columns)
+        press_ctrl(mut app, 'c')
+        assert app.outbox == "bc\nfg\njk"
+        let x = app.places().text_x
+        app.mouse(terminal.MOUSE_PRESS, 0, x + 3, 2, terminal.MOD_ALT)
+        app.mouse(terminal.MOUSE_DRAG, 0, x + 1, 3, terminal.MOD_ALT)
+        app.mouse(terminal.MOUSE_RELEASE, 0, x + 1, 3, terminal.MOD_ALT)
+        app.key(terminal.KEY_DELETE, 0)
+        assert app.file().text() == "ad\neh\nijkl\n"
+    }
+}
+
+// Snippets
+
+test "a snippet has places in order, with text in them" {
+    let t = Template.parse("for $${1:x} in $$2 { $$1$$0 } $$$$5 $$a")
+    assert t.text == "for x in  {  } $$5 $$a"
+    assert t.stops.len() == 3
+    assert t.stops[0].len() == 2
+    assert t.stops[0][0] == Stretch { from: 4, to: 5 }
+    assert t.stops[1][0] == Stretch { from: 9, to: 9 }
+    assert t.stops[2][0] == Stretch { from: 12, to: 12 }
+    let plain = Template.parse("no places")
+    assert plain.stops.len() == 1
+    assert plain.stops[0][0] == Stretch { from: 9, to: 9 }
+}
+
+test "tab writes a snippet and walks through it" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = small_app("a.fish", "    \n")
+        app.config = Config.parse("files = false\n[snippets.fish]\nfor = \"for $$1 in $$2\\n\\techo $$1\\nend\"\n")
+        app.buffers[0].move_to(4, false)
+        type_keys(mut app, "for")
+        app.key(terminal.KEY_TAB, 0)
+        assert app.file().text() == "    for  in \n        echo \n    end\n"
+        type_keys(mut app, "f")
+        assert app.file().text() == "    for f in \n        echo f\n    end\n"
+        app.key(terminal.KEY_TAB, 0)
+        type_keys(mut app, "ls")
+        app.key(terminal.KEY_TAB, terminal.MOD_SHIFT)
+        type_keys(mut app, "g")
+        app.key(terminal.KEY_TAB, 0)
+        app.key(terminal.KEY_TAB, 0)
+        assert app.file().text() == "    for g in ls\n        echo g\n    end\n"
+        assert !app.file().in_snippet()
+        assert app.file().position() == (3, 8)
+        // Other kinds of files do not have it, and it is a word of its own.
+        app.buffers[0].move_to(0, false)
+        type_keys(mut app, "xfor")
+        app.key(terminal.KEY_TAB, 0)
+        assert app.file().text().starts_with("xfor    ")
+    }
+}
+
+// Recorded keys
+
+test "recorded keys play again, without the keys that stopped it" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = small_app("a.txt", "a\nb\nc\n")
+        app.run(.Record)
+        assert app.recorder.recording
+        type_keys(mut app, "- ")
+        app.key(terminal.KEY_HOME, 0)
+        app.key(terminal.KEY_DOWN, 0)
+        // Stopping through the list of commands.
+        app.key(terminal.KEY_F1, 0)
+        type_keys(mut app, "record")
+        app.key(terminal.KEY_ENTER, 0)
+        assert app.message == "4 keys recorded"
+        app.run(.Play)
+        app.run(.Play)
+        assert app.file().text() == "- a\n- b\n- c\n"
+    }
+}

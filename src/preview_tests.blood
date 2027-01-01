@@ -1,0 +1,67 @@
+namespace nib
+
+priv const NOTES: str = "# Title\n\nSome **bold** and `code` in a line that is long enough to go on in the next row.\n\n- one\n- [x] two\n  1. deep\n\n> quoted\n\n```\nlet a = 1\n```\n\n| a | bb |\n|---|---:|\n| 1 | 2 |\n"
+
+/// The rows on the right side.
+priv fn right_side(mut app: App) -> Vec<str> {
+    let g = drawn(mut app)
+    let .Some(middle) = app.divider() else { return [] }
+    let rows: Vec<str> = []
+    for y in TEXT_Y..TEXT_Y + app.places().height {
+        let row = ""
+        for x in middle + 2..g.cols - 4 { row.push(terminal.cell_text(g, x, y)) }
+        let end = row.len()
+        while end > 0 && row.byte(end - 1) == ' ' { end -= 1 }
+        rows.push(row[0..end].clone())
+    }
+    rows
+}
+
+priv fn notes() -> App {
+    let app = App.new(Config.parse("files = false\n"), [Buffer.new("/n.md", "n.md", "/", NOTES)], 100, 34)
+    app.toggle_preview()
+    app
+}
+
+test "a preview beside the text" {
+    let app = notes()
+    assert app.previews()
+    let rows = right_side(mut app)
+    assert rows[0] == "Title"
+    assert rows[1].starts_with("─────")
+    assert rows[3].starts_with("Some bold and code in a line")
+    assert rows.contains("• one")
+    assert rows.contains("☑ two")
+    assert rows.contains("  1. deep")
+    assert rows.contains("│ quoted")
+    assert rows.contains("a │ bb")
+    assert rows.contains("──┼───")
+    assert rows.contains("1 │  2")
+    app.toggle_preview()
+    assert !app.previews()
+}
+
+test "a click in the preview goes to the line it comes from" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = notes()
+        let rows = right_side(mut app)
+        let .Some(row) = rows.find_index { row => row == "☑ two" } else { assert false }
+        press(mut app, (app.divider() ?? 0) + 4, TEXT_Y + row)
+        assert app.file().position().0 == 6
+    }
+}
+
+test "only Markdown has a preview, and it takes the place of the other side" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = three_files()
+        app.run(.Preview)
+        assert app.message == "Only Markdown files have a preview"
+        app.show_tab(1)
+        app.run(.Split)
+        assert app.other().is_some()
+        app.run(.Preview)
+        assert app.other().is_none() && app.previews()
+        app.run(.Split)
+        assert app.other().is_some() && !app.previews()
+    }
+}

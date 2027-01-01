@@ -21,12 +21,15 @@ the shortcuts you already know: Ctrl+S saves, Ctrl+Z undoes, Ctrl+F finds.
 - Click to place the cursor, drag to select or to move text, and right-click for a menu
 - Keep several files open in tabs, with a folder tree, or two of them side by side
 - Find and replace in a file, or find in a whole folder, also by whole word or regular expression
-- Type in several places at once: Ctrl+E selects the next same word
+- Type in several places at once: Ctrl+E selects the next same word, and Alt+Shift+arrows a block of columns
+- Find any command with F1, any file with Ctrl+P, and any function or heading with Ctrl+T
+- Fold blocks, set bookmarks, write snippets, and record keys to play them again
+- Check spelling with hunspell, and read Markdown in a preview beside the text
 - See which lines are new, changed or gone since git last had them
 - Change colors, layout, editing and every shortcut on a settings page in nib itself
 - Get unsaved text back after a crash, and a question before nib overwrites what another program saved
 
-Code has no colours unless you turn them on: keywords are bold and comments are dimmed. There are four themes,
+Code has no colors unless you turn them on: keywords are bold and comments are dimmed. There are four themes,
 and you can change every color in them.
 
 | Two files side by side | Find in a folder |
@@ -39,7 +42,19 @@ nib runs on Linux. This branch adds macOS 15 or newer on Apple silicon, and Wind
 it there yet.** Build it on the system it is for; on Windows that also needs the MSVC C++ Build Tools and the
 Windows SDK.
 
-There are no ready-made downloads yet, so you build it yourself. You need
+The [download](https://github.com/MAYO597/nib/releases/latest) is for x86-64 with glibc 2.36 or newer, such as
+Debian 12, Ubuntu 24.04, Fedora 37 and later ones:
+
+```sh
+curl -LO https://github.com/MAYO597/nib/releases/download/v0.1.0/nib-0.1.0-linux-x86_64.tar.gz
+tar -xzf nib-0.1.0-linux-x86_64.tar.gz
+install -Dm755 nib-0.1.0-linux-x86_64/nib ~/.local/bin/nib
+```
+
+This puts it in `~/.local/bin`, which has to be in your `PATH`. nib also uses a few programs when they are there:
+`wl-copy` or `xclip` for the clipboard, `git` for the marks beside the lines, and `hunspell` for spelling.
+
+To build it yourself you need
 [Blood](https://github.com/anomalyco/blood#install) 0.0.30 and Clang 16 or newer.
 
 ```sh
@@ -66,6 +81,7 @@ The shortcuts to start with:
 | Ctrl+F | find | Ctrl+R | replace |
 | Alt+F | find in the folder | Alt+B | folder tree |
 | Ctrl+E | select the next same word | Ctrl+\ | split the view |
+| Ctrl+P | open a file by a part of its name | F1 | all commands |
 | Ctrl+Z | undo | Ctrl+Q | quit |
 
 The [guide](docs/guide.md) has all shortcuts, the settings and the known limits.

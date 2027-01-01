@@ -6,9 +6,10 @@ pub enum Answer { Yes, No, Cancel }
 
 /// What nib is asking: about unsaved changes before it closes a file or quits, about a file that
 /// another program changed before it saves, about a file that is in the way of `save as`, about a
-/// file only root may write, about a copy of unsaved text it found, or about throwing a file away.
+/// file only root may write, about text that does not fit the file's encoding, about a copy of unsaved
+/// text it found, or about throwing a file away.
 @derive(Copy, Eq, Show)
-pub enum Asking { Close, Quit, Overwrite { then: Then }, SaveOver { then: Then }, Sudo { then: Then }, Restore, Trash, Forever }
+pub enum Asking { Unsaved { then: Then }, Overwrite { then: Then }, SaveOver { then: Then }, Sudo { then: Then }, Unfit { then: Then }, Restore, Trash, Forever }
 
 /// What to do once a file is saved.
 @derive(Copy, Eq, Show)
@@ -16,31 +17,22 @@ pub enum Then { Stay, Close, Quit }
 
 pub struct Choice { pub label: str, pub key: str, pub answer: Answer }
 
+priv fn yes(label: str) -> Choice { Choice { label: label.clone(), key: "Y", answer: .Yes } }
+priv fn no(label: str, key: str) -> Choice { Choice { label: label.clone(), key: key.clone(), answer: .No } }
+priv fn cancel(label: str) -> Choice { Choice { label: label.clone(), key: "Esc", answer: .Cancel } }
+
 /// The question nib is asking, and the answers it takes.
 pub fn App.question(app: App, asking: Asking) -> (str, Vec<Choice>) {
     let name = app.file().name.clone()
-    let cancel = Choice { label: "cancel", key: "Esc", answer: .Cancel }
     match asking {
-        .Close | .Quit => ("save changes to $name?", [
-            Choice { label: "save", key: "Y", answer: .Yes }, Choice { label: "discard", key: "N", answer: .No }, cancel,
-        ]),
-        .Overwrite { .. } => ("$name changed on disk", [
-            Choice { label: "overwrite", key: "Y", answer: .Yes }, Choice { label: "reload", key: "R", answer: .No }, cancel,
-        ]),
-        .Trash => ("move ${name_of(app.node)} to the trash?", [Choice { label: "move", key: "Y", answer: .Yes }, cancel]),
-        .Forever => ("the trash is on another disk. delete ${name_of(app.node)} for good?", [
-            Choice { label: "delete", key: "Y", answer: .Yes }, cancel,
-        ]),
-        .SaveOver { .. } => ("${name_of(app.save_to)} already exists", [
-            Choice { label: "overwrite", key: "Y", answer: .Yes }, cancel,
-        ]),
-        .Sudo { .. } => ("${name_of(app.target())} needs root to save", [
-            Choice { label: "use sudo", key: "Y", answer: .Yes }, cancel,
-        ]),
-        .Restore => ("restore unsaved changes to $name?", [
-            Choice { label: "restore", key: "Y", answer: .Yes }, Choice { label: "discard", key: "N", answer: .No },
-            Choice { label: "later", key: "Esc", answer: .Cancel },
-        ]),
+        .Unsaved { .. } => ("save changes to $name?", [yes("save"), no("discard", "N"), cancel("cancel")]),
+        .Overwrite { .. } => ("$name changed on disk", [yes("overwrite"), no("reload", "R"), cancel("cancel")]),
+        .SaveOver { .. } => ("${name_of(app.save_to)} already exists", [yes("overwrite"), cancel("cancel")]),
+        .Sudo { .. } => ("${name_of(app.target())} needs root to save", [yes("use sudo"), cancel("cancel")]),
+        .Unfit { .. } => ("${app.file().encoding.label()} has no “${app.missing_mark()}”", [yes("save as UTF-8"), cancel("cancel")]),
+        .Restore => ("restore unsaved changes to $name?", [yes("restore"), no("discard", "N"), cancel("later")]),
+        .Trash => ("move ${name_of(app.node)} to the trash?", [yes("move"), cancel("cancel")]),
+        .Forever => ("the trash is on another disk. delete ${name_of(app.node)} for good?", [yes("delete"), cancel("cancel")]),
     }
 }
 
@@ -51,7 +43,7 @@ pub fn App.try_quit(mut app: App) needs { std.sys.Fs } {
     for i in 0..app.buffers.len() {
         if app.buffers[i].changed && !app.buffers[i].abandoned && !app.auto_save(i) {
             app.show_tab(i)
-            app.asking = .Some(.Quit)
+            app.asking = .Some(.Unsaved { then: .Quit })
             return
         }
     }
@@ -66,7 +58,7 @@ pub fn App.key_answer(mut app: App, code: u32, mods: u8) -> bool needs { std.sys
     let .Some(asked) = app.asking else { return false }
     let pressed = match key_of(code) {
         // Ctrl+N is no answer to a question that N would answer with discard.
-        .Text { text } if (mods & (terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SUPER)) == 0 => std.text.ascii_upper_str(text),
+        .Text { text } if types_itself(mods) => std.text.ascii_upper_str(text),
         .Escape => "Esc",
         .Other => return true,
         _ => "",
@@ -87,16 +79,15 @@ pub fn App.answer(mut app: App, answer: Answer) needs { std.sys.Fs } {
     match asked {
         .Restore => app.answer_restore(answer),
         .Trash | .Forever => app.answer_trash(asked, answer),
-        .Close => app.answer_unsaved(answer, .Close),
-        .Quit => app.answer_unsaved(answer, .Quit),
+        .Unsaved { then } => app.finish(answer is .No || (answer is .Yes && app.save(then)), then),
         .Overwrite { then } => {
             if answer is .No { app.reload() }
-            let saved = answer is .Yes && app.write_file(then)
-            app.finish(saved, then)
+            app.write_if(answer is .Yes, then)
         },
-        .SaveOver { then } => {
-            let saved = answer is .Yes && app.write_file(then)
-            app.finish(saved, then)
+        .SaveOver { then } => app.write_if(answer is .Yes, then),
+        .Unfit { then } => {
+            if answer is .Yes { app.buffers[app.current].set_encoding(.Utf8) }
+            app.write_if(answer is .Yes, then)
         },
         .Sudo { then } => if answer is .Yes {
             app.start_sudo(then)
@@ -107,9 +98,10 @@ pub fn App.answer(mut app: App, answer: Answer) needs { std.sys.Fs } {
     }
 }
 
-priv fn App.answer_unsaved(mut app: App, answer: Answer, then: Then) needs { std.sys.Fs } {
-    let go_on = answer is .No || (answer is .Yes && app.save(then))
-    app.finish(go_on, then)
+/// Writes the current file when the user `agreed`, and goes on with `then`.
+pub fn App.write_if(mut app: App, agreed: bool, then: Then) needs { std.sys.Fs } {
+    let saved = agreed && app.write_file(then)
+    app.finish(saved, then)
 }
 
 /// Goes on with `then` after the current file was saved or given up, or stays when `go_on` is
@@ -128,5 +120,17 @@ pub fn App.finish(mut app: App, go_on: bool, then: Then) needs { std.sys.Fs } {
             app.buffers[app.current].abandoned = true
             app.try_quit()
         },
+    }
+}
+
+pub fn App.draw_question(mut app: App, mut g: terminal.Grid, c: Palette, asking: Asking) {
+    let y = app.bottom() + 1
+    let (question, choices) = app.question(asking)
+    let width: u64 = 0
+    for choice in choices { width += button_width(choice.label, choice.key) + 1 }
+    let x = less(app.cols, width + 1)
+    put(mut g, 2, y, less(x, 3), question, bold(c.ink, c.back))
+    for choice in choices {
+        x += app.button(mut g, c, x, y, choice.label, choice.key, .Answer { answer: choice.answer }) + 1
     }
 }

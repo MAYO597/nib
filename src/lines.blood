@@ -1,0 +1,210 @@
+/// Commands for whole lines: indenting, comments, moving, sorting and joining them.
+namespace nib
+
+/// Whether an indent in this text is a tab. Text without any indent yet goes by the settings.
+priv fn Buffer.uses_tabs(b: Buffer, frame: Frame) -> bool {
+    let text = b.doc.text()
+    if text.starts_with("\t") || text.contains("\n\t") { return true }
+    frame.tabs && !text.starts_with("  ") && !text.contains("\n  ")
+}
+
+/// One step of indent in this text.
+pub fn Buffer.indent_unit(b: Buffer, frame: Frame) -> str {
+    if b.uses_tabs(frame) { return "\t" }
+    std.text.repeat(" ", frame.tab)
+}
+
+/// Inserts a tab in text that indents with tabs, else spaces up to the next tab stop.
+pub fn Buffer.indent(mut b: Buffer, frame: Frame) {
+    if b.uses_tabs(frame) {
+        b.insert("\t", .Typing)
+        return
+    }
+    let (from, _) = b.selection()
+    let col = b.place_of(from, Frame { wrap: false, ..frame }).1
+    b.insert(std.text.repeat(" ", frame.tab - col % frame.tab), .Typing)
+}
+
+/// The first and last line the selection touches. A selection that ends at the start of a line does
+/// not touch that line.
+priv fn Buffer.touched(b: Buffer) -> (u64, u64) {
+    let (from, to) = b.selection()
+    let first = b.line_of(from)
+    let last = b.line_of(to)
+    if last > first && to == b.starts[last] { last -= 1 }
+    (first, last)
+}
+
+/// Moves the lines the selection touches one tab stop to the right. Empty lines stay empty.
+pub fn Buffer.indent_lines(mut b: Buffer, frame: Frame) {
+    let unit = b.indent_unit(frame)
+    let (first, last) = b.touched()
+    let patches: Vec<Patch> = []
+    for line in first..=last {
+        if b.line_end(line) > b.starts[line] { patches.push(Patch { at: b.starts[line], cut: 0, text: unit.clone() }) }
+    }
+    b.rewrite(patches)
+}
+
+/// Moves the lines the selection touches one tab stop to the left, as far as they are indented.
+pub fn Buffer.outdent_lines(mut b: Buffer, frame: Frame) {
+    let (first, last) = b.touched()
+    let patches: Vec<Patch> = []
+    for line in first..=last {
+        let start = b.starts[line]
+        let stop = b.line_end(line)
+        let cut: u64 = 0
+        if stop > start && b.doc.text().byte(start) == '\t' {
+            cut = 1
+        } else {
+            while cut < frame.tab && start + cut < stop && b.doc.text().byte(start + cut) == ' ' { cut += 1 }
+        }
+        if cut > 0 { patches.push(Patch { at: start, cut, text: "" }) }
+    }
+    b.rewrite(patches)
+}
+
+/// Turns the lines the selection touches into comments between `open` and `close`, or back when
+/// all of them are. Blank lines are left alone.
+pub fn Buffer.toggle_comment(mut b: Buffer, open: str, close: str) {
+    let (first, last) = b.touched()
+    let mark = open.trim().clone()
+    let end_mark = close.trim().clone()
+    let lines: Vec<(u64, u64)> = []
+    let indent = std.u64.MAX
+    let all = true
+    for line in first..=last {
+        let from = b.starts[line]
+        let to = b.line_end(line)
+        while to > from && is_blank(b.doc.text().byte(to - 1)) { to -= 1 }
+        while from < to && is_blank(b.doc.text().byte(from)) { from += 1 }
+        if from == to { continue }
+        indent = std.num.min<u64>(indent, from - b.starts[line])
+        let marked = to - from >= mark.len() + end_mark.len()
+            && b.doc.text()[from..to].starts_with(mark) && b.doc.text()[from..to].ends_with(end_mark)
+        if !marked { all = false }
+        lines.push((from, to))
+    }
+    let patches: Vec<Patch> = []
+    for (from, to) in lines {
+        if !all {
+            patches.push(Patch { at: b.starts[b.line_of(from)] + indent, cut: 0, text: open.clone() })
+            if !close.is_empty() { patches.push(Patch { at: to, cut: 0, text: close.clone() }) }
+            continue
+        }
+        let inner = from + mark.len()
+        let stop = to - end_mark.len()
+        if inner < stop && b.doc.text().byte(inner) == ' ' { inner += 1 }
+        patches.push(Patch { at: from, cut: inner - from, text: "" })
+        if close.is_empty() { continue }
+        if stop > inner && b.doc.text().byte(stop - 1) == ' ' { stop -= 1 }
+        patches.push(Patch { at: stop, cut: to - stop, text: "" })
+    }
+    // Without a selection the cursor stays with the text after it, not in front of the mark.
+    let caret = b.caret
+    let push = !all && !b.has_selection() && !patches.is_empty() && patches[0].at == caret
+    b.rewrite(patches)
+    if push { b.move_to(caret + open.len(), false) }
+}
+
+/// Swaps the lines the selection touches with the line above or below them.
+pub fn Buffer.move_lines(mut b: Buffer, down: bool) {
+    let (first, last) = b.touched()
+    let count = b.starts.len()
+    // The empty line after the last line break is not a line to swap with.
+    let real = if count > 1 && b.starts[count - 1] == b.doc.len() { count - 1 } else { count }
+    if last >= real || (down && last + 1 >= real) || (!down && first == 0) { return }
+    let top = if down { first } else { first - 1 }
+    let middle = if down { last + 1 } else { first }
+    let bottom = if down { last + 1 } else { last }
+    let (anchor, caret) = (b.anchor, b.caret)
+    let from = b.starts[top]
+    let to = b.line_end(bottom)
+    let out = ""
+    out.push(b.doc.text()[b.starts[middle]..to])
+    let moved = out.len()
+    let gap = b.starts[middle] - b.line_end(middle - 1)
+    out.push(b.doc.text()[b.line_end(middle - 1)..b.starts[middle]])
+    out.push(b.doc.text()[from..b.line_end(middle - 1)])
+    let other = if down { moved + gap } else { b.starts[middle] - from }
+    b.replace(from, to, out, .None)
+    let size = b.doc.len()
+    if down {
+        b.select(std.num.min<u64>(anchor + other, size), std.num.min<u64>(caret + other, size))
+    } else {
+        b.select(anchor - other, caret - other)
+    }
+}
+
+/// The bytes of the lines the selection touches, with the last line break.
+priv fn Buffer.whole_lines(b: Buffer) -> (u64, u64) {
+    let (from, to) = b.selection()
+    (b.starts[b.line_of(from)], b.line_stop(b.line_of(to)))
+}
+
+pub fn Buffer.delete_lines(mut b: Buffer) {
+    let (from, to) = b.whole_lines()
+    b.replace(from, to, "", .None)
+}
+
+/// Copies the lines the selection touches below themselves, with the cursor at the copy's start.
+pub fn Buffer.duplicate_lines(mut b: Buffer) {
+    let (from, to) = b.selection()
+    let start = b.starts[b.line_of(from)]
+    let end = b.line_end(b.line_of(to))
+    let copy = b.line_break()
+    let gap = copy.len()
+    copy.push(b.doc.text()[start..end])
+    b.replace(end, end, copy, .None)
+    b.move_to(end + gap, false)
+}
+
+/// Puts the lines the selection touches in order, or in the opposite order when they already are. `false`
+/// when it touches only one.
+pub fn Buffer.sort_lines(mut b: Buffer) -> bool {
+    let (first, last) = b.touched()
+    if first == last { return false }
+    // Lines that only differ in case stay together.
+    let lines = [(std.text.lower(b.line_text(line)), b.line_text(line)) for line in first..=last]
+    let sorted = lines.clone()
+    sorted.sort()
+    if sorted == lines { sorted = [lines[lines.len() - 1 - i].clone() for i in 0..lines.len()] }
+    let (from, to) = (b.starts[first], b.line_end(last))
+    let text = std.text.join([line.clone() for (_, line) in sorted], b.line_break())
+    b.replace(from, to, text, .None)
+    b.select(from, from + text.len())
+    true
+}
+
+/// Makes each line the selection touches go on after the one before it, with a space in between. Without
+/// a selection that is this line and the next one.
+pub fn Buffer.join_lines(mut b: Buffer) {
+    let (first, last) = b.touched()
+    if first == last { last += 1 }
+    let patches: Vec<Patch> = []
+    // Where the last cut ended, and whether there is text before it.
+    let done = b.starts[first]
+    let filled = false
+    for line in first + 1..std.num.min<u64>(last + 1, b.line_count()) {
+        let (from, to) = (b.line_end(line - 1), b.starts[line])
+        while from > done && is_blank(b.text().byte(from - 1)) { from -= 1 }
+        while to < b.line_end(line) && is_blank(b.text().byte(to)) { to += 1 }
+        if from > done { filled = true }
+        done = to
+        let apart = filled && to < b.line_end(line)
+        patches.push(Patch { at: from, cut: to - from, text: if apart { " " } else { "" } })
+    }
+    b.rewrite(patches)
+}
+
+/// Writes the selection, or the word at the cursor, in capitals or in small letters.
+pub fn Buffer.change_case(mut b: Buffer, upper: bool) {
+    let picked = b.has_selection()
+    let (from, to) = if picked { b.selection() } else { b.word_at(b.caret) }
+    let old = b.text()[from..to].clone()
+    let text = if upper { std.text.upper(old) } else { std.text.lower(old) }
+    if text == old { return }
+    let caret = b.caret - from
+    b.replace(from, to, text, .None)
+    if picked { b.select(from, from + text.len()) } else { b.move_to(from + text.floor_char_boundary(std.num.min<u64>(caret, text.len())), false) }
+}

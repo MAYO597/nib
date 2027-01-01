@@ -79,7 +79,7 @@ pub fn Buffer.each(mut b: Buffer, change: (mut Buffer) -> ()) {
 }
 
 /// Takes over `sels`, which are in order. Those that run into each other become one.
-priv fn Buffer.set_selections(mut b: Buffer, sels: Vec<Sel>, main: u64) {
+pub fn Buffer.set_selections(mut b: Buffer, sels: Vec<Sel>, main: u64) {
     let kept: Vec<Sel> = []
     let index: u64 = 0
     for i in 0..sels.len() {
@@ -100,8 +100,11 @@ priv fn Buffer.set_selections(mut b: Buffer, sels: Vec<Sel>, main: u64) {
     b.goal = kept[index].goal
 }
 
-/// Goes back to one cursor.
-pub fn Buffer.single(mut b: Buffer) { b.others.clear() }
+/// Goes back to one cursor, and out of a snippet.
+pub fn Buffer.single(mut b: Buffer) {
+    b.others.clear()
+    b.stops.clear()
+}
 
 /// Selects the word at the cursor, or else the next place with the selected text as well. `false`
 /// when there is no such place.

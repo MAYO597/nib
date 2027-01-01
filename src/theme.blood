@@ -1,4 +1,4 @@
-/// The themes and their colours.
+/// The themes and their colors.
 namespace nib
 
 @derive(Copy, Eq, Show)
@@ -27,12 +27,12 @@ pub struct Palette {
     pub empty: terminal.Color, pub red: terminal.Color, pub amber: terminal.Color
     /// Dimmed text on a solid block, such as the key on the menu row under the pointer.
     pub on_dim: terminal.Color
-    /// What code has when it is in colour.
+    /// What code has when it is in color.
     pub keyword: terminal.Color, pub string: terminal.Color, pub number: terminal.Color
     pub kind: terminal.Color, pub function: terminal.Color
 }
 
-/// The colours the settings can change: the name in the file, and what the page calls it.
+/// The colors the settings can change: the name in the file, and what the page calls it.
 pub fn color_names() -> Vec<(str, str)> {
     [
         ("back", "Background"), ("ink", "Text"), ("dim", "Dimmed text"), ("line", "Lines"),
@@ -47,7 +47,7 @@ pub fn has_color(name: str) -> bool {
     false
 }
 
-/// Gives the part called `name` another colour, `0xRRGGBB`.
+/// Gives the part called `name` another color, `0xRRGGBB`.
 pub fn Palette.set(mut p: Palette, name: str, color: u32) {
     let color = terminal.hex_color(color)
     match name {
@@ -70,7 +70,7 @@ pub fn Palette.set(mut p: Palette, name: str, color: u32) {
     }
 }
 
-/// The colour of the part called `name`.
+/// The color of the part called `name`.
 pub fn Palette.get(p: Palette, name: str) -> terminal.Color {
     match name {
         "back" => p.back,
@@ -105,7 +105,7 @@ pub fn read_color(text: str) -> Option<u32> {
     .Some(color)
 }
 
-/// A colour as `read_color` takes it.
+/// A color as `read_color` takes it.
 pub fn show_color(color: terminal.Color) -> str {
     let terminal.Color.Rgb { r, g, b } = color else { return "" }
     let out = "#"
@@ -134,7 +134,7 @@ pub fn Theme.palette(t: Theme) -> Palette {
     }
 }
 
-/// A palette from its colours in the order of `color_names`.
+/// A palette from its colors in the order of `color_names`.
 priv fn palette_of(colors: [u32; 15]) -> Palette {
     let none = terminal.hex_color(0)
     let p = Palette {
@@ -146,7 +146,7 @@ priv fn palette_of(colors: [u32; 15]) -> Palette {
     p
 }
 
-/// The colour between two others.
+/// The color between two others.
 pub fn halfway(a: terminal.Color, b: terminal.Color) -> terminal.Color {
     let terminal.Color.Rgb { r: r1, g: g1, b: b1 } = a else { return a }
     let terminal.Color.Rgb { r: r2, g: g2, b: b2 } = b else { return a }

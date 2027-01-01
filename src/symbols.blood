@@ -1,0 +1,93 @@
+/// The functions, types and headings of a file, found by the look of their lines.
+namespace nib
+
+pub struct Symbol { pub line: u64, pub name: str }
+
+/// What can go before the word that defines something.
+priv fn is_modifier(word: str) -> bool {
+    match word {
+        "pub" | "priv" | "pub(crate)" | "public" | "private" | "protected" | "internal" | "export" | "default" | "static"
+            | "async" | "abstract" | "final" | "unsafe" | "extern" | "inline" | "override" | "virtual" | "sealed" | "partial"
+            | "open" | "data" | "declare" | "linear" | "local" => true,
+        _ => false,
+    }
+}
+
+priv fn is_definer(word: str) -> bool {
+    match word {
+        "fn" | "func" | "fun" | "function" | "function*" | "def" | "class" | "struct" | "enum" | "union" | "trait" | "impl"
+            | "interface" | "type" | "typedef" | "module" | "namespace" | "mod" | "service" | "layer" | "test" | "macro"
+            | "object" | "record" | "protocol" | "extension" | "sub" | "proc" => true,
+        _ => false,
+    }
+}
+
+/// Words in front of a `(` and a `{` that start no function.
+priv fn is_control(word: str) -> bool {
+    match word {
+        "if" | "else" | "for" | "while" | "switch" | "match" | "catch" | "return" | "do" | "loop" | "with" | "when"
+            | "unless" | "until" | "try" | "assert" | "}" => true,
+        _ => false,
+    }
+}
+
+pub fn Buffer.symbols(b: Buffer) -> Vec<Symbol> {
+    let found: Vec<Symbol> = []
+    if b.is_markdown() {
+        for h in b.headings() {
+            let text = b.line_text(h.line)
+            let indent = std.text.repeat("  ", h.level - 1)
+            found.push(Symbol { line: h.line, name: "$indent${text[h.level..text.len()].trim()}" })
+        }
+        return found
+    }
+    let keyed = has_keys(b.name)
+    let comment = if comment_marks(b.name, b.line_text(0)) is .Some((open, _)) { open.trim().clone() } else { "" }
+    for line in 0..b.line_count() {
+        let text = b.line_text(line)
+        let trimmed = text.trim().clone()
+        if trimmed.is_empty() || (!comment.is_empty() && trimmed.starts_with(comment)) { continue }
+        let defines = match b.syntax() {
+            .Plain | .Markdown => keyed && is_key(text),
+            .Config => trimmed.starts_with("[") && trimmed.ends_with("]"),
+            .Shell | .Code => if keyed { is_key(text) } else { defines_something(trimmed) },
+        }
+        if defines { found.push(Symbol { line, name: without_end(trimmed) }) }
+    }
+    found
+}
+
+/// Whether the parts of this kind of file are keys or targets at the start of a line.
+priv fn has_keys(name: str) -> bool { file_kind(name) is "yml" | "yaml" | "makefile" | "mk" }
+
+priv fn is_key(line: str) -> bool {
+    let at: u64 = 0
+    while at < line.len() && (is_word_at(line, at) || line.byte(at) is '-' | '.' | '/') { at = std.text.next_grapheme(line, at) }
+    at > 0 && at < line.len() && line.byte(at) == ':' && !line.ends_with("=")
+}
+
+priv fn defines_something(line: str) -> bool {
+    let words: Vec<str> = []
+    for word in line.split(" ") { if !word.is_empty() { words.push(word.clone()) } }
+    let first: u64 = 0
+    while first < words.len() && is_modifier(words[first]) { first += 1 }
+    if first + 1 < words.len() && is_definer(words[first]) { return words[first + 1].byte(0) != '=' }
+    if first == words.len() || is_control(words[first]) { return false }
+    if words[first] is "const" | "let" | "var" { return line.contains("=>") || line.contains("= function") }
+    // `name() {` and `int name(int a) {`, but not a call with a block.
+    let .Some(open) = (try line.find("(")).ok() else { return false }
+    open > 0 && is_word_at(line, std.text.prev_grapheme(line, open)) && line.ends_with("{") && !line.contains("=")
+        && !is_control(word_before(line, open)) && !line[0..open].contains(".")
+}
+
+priv fn word_before(line: str, at: u64) -> str {
+    let from = at
+    while from > 0 && is_word_at(line, std.text.prev_grapheme(line, from)) { from = std.text.prev_grapheme(line, from) }
+    line[from..at].clone()
+}
+
+/// `line` without what opens its block.
+priv fn without_end(line: str) -> str {
+    for end in ["{", ":"] { if line.ends_with(end) { return line[0..line.len() - 1].trim().clone() } }
+    line.clone()
+}

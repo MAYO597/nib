@@ -19,9 +19,7 @@ pub struct App {
     pub rows: u64
     pub buffers: Vec<Buffer>
     pub current: u64 = 0
-    /// The tab on the other side of a split view, and whether the current one is on the right.
-    pub other: Option<u64> = .None
-    pub right: bool = false
+    pub beside: Side = .Nothing
     pub listed: Vec<Listed> = []
     pub panel: bool
     pub panel_top: u64 = 0
@@ -55,13 +53,17 @@ pub struct App {
     /// The lock that shows other nibs that this one is running.
     pub held: Option<i32> = .None
     pub zone: i64 = 0
+    pub preview: Preview = Preview {}
+    /// The block of columns that is selected, if it still is.
+    pub block: Option<Block> = .None
+    pub recorder: Recorder = Recorder {}
+    pub spelling: Spelling = Spelling {}
     /// What to do after `save as`, when it came from closing a file without a name.
     pub after: Then = .Stay
     /// The results of the last folder search.
     pub last_found: Prompt = Prompt {}
-    /// The words to pick from, and the picked one.
-    pub words: Vec<str> = []
-    pub word: u64 = 0
+    /// The words to pick from at the cursor.
+    pub words: Words = Words {}
     /// The cell the cursor was last drawn at.
     pub caret_cell: Option<(u64, u64)> = .None
     /// The path to save to instead of the file's own, during `save as`.
@@ -92,6 +94,11 @@ pub struct App {
     pub outbox: str = ""
     pub done: bool = false
 }
+
+/// What is beside the current tab: another one, or the preview of a Markdown file, which is always on the
+/// right. `right` says that the current tab is the one on the right.
+@derive(Copy, Eq, Show)
+pub enum Side { Nothing, Tab { index: u64, right: bool }, Preview }
 
 /// `files` must not be empty.
 pub fn App.new(move config: Config, move files: Vec<Buffer>, cols: u64, rows: u64) -> App {
@@ -143,6 +150,9 @@ pub fn App.file(app: App) -> view Buffer from { app } { app.buffers[app.current]
 
 pub fn less(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
 
+/// Where a list starts after scrolling it `lines` rows. Drawing it keeps that in range.
+pub fn scrolled(top: u64, down: bool, lines: u64) -> u64 { if down { top + lines } else { less(top, lines) } }
+
 // Places on the screen
 
 /// Where the parts of the screen are. What is beside the files panel goes from column `left` up to
@@ -160,7 +170,8 @@ pub fn App.places_of(app: App, tab: u64) -> Places {
     let x = left
     let end = less(right, 4)
     if app.divider() is .Some(middle) {
-        if (tab == app.current) == app.right { x = middle + 1 } else { end = middle - 1 }
+        let current_right = app.beside is .Tab { right, .. } && right
+        if (tab == app.current) == current_right { x = middle + 1 } else { end = middle - 1 }
     }
     let lines = app.buffers[tab].line_count()
     let numbers: u64 = if app.style(tab).line_numbers { std.num.max<u64>("$lines".len(), 4) } else { 0 }
@@ -170,6 +181,16 @@ pub fn App.places_of(app: App, tab: u64) -> Places {
         text_width: std.num.max<u64>(less(end, text_x), 1),
         height: std.num.max<u64>(less(app.rows, TEXT_Y + 2 + app.strip()), 1),
     }
+}
+
+/// The tab on the other side of a split view.
+pub fn App.other(app: App) -> Option<u64> { if app.beside is .Tab { index, .. } { .Some(index) } else { .None } }
+
+/// The current tab, and the one on the other side when there is room for it.
+pub fn App.tabs_in_sight(app: App) -> Vec<u64> {
+    let tabs = [app.current]
+    if app.divider().is_some() && app.other() is .Some(other) { tabs.push(other) }
+    tabs
 }
 
 pub fn App.panel_width(app: App) -> u64 { app.config.number(.PanelWidth) }
@@ -185,7 +206,7 @@ priv fn App.beside_panel(app: App) -> (u64, u64) {
 pub fn App.divider(app: App) -> Option<u64> {
     let (left, right) = app.beside_panel()
     let width = less(right, left + 4)
-    if app.other.is_none() || width < 2 * LEAST_SIDE { .None } else { .Some(left + (width - 1) / 2) }
+    if (app.other().is_none() && !app.previews()) || width < 2 * LEAST_SIDE { .None } else { .Some(left + (width - 1) / 2) }
 }
 
 /// A side of a split view is at least this wide.
@@ -238,117 +259,4 @@ pub fn App.resize(mut app: App, cols: u64, rows: u64) {
     app.rows = rows
     app.menu = .None
     app.follow_cursor()
-}
-
-// Commands
-
-pub fn App.run(mut app: App, command: Command) needs { std.sys.Fs, Clipboard } {
-    app.menu = .None
-    let open = app.wants
-    if !(command is .Paste) { app.close_prompt() }
-    if app.asking.is_some() { return }
-    // The files panel stays in sight beside the settings; the other commands are about the text.
-    if !(command is .Files | .Tree | .Settings) { app.settings.open = false }
-    match command {
-        .Save => { let _ = app.save(.Stay) },
-        .Find => {
-            let again = app.focus is .Text && app.file().has_selection()
-            if app.find_rows is .Closed || again { app.open_search() } else { app.close_search() }
-        },
-        .Replace => app.toggle_swap(),
-        .Undo => {
-            app.message = if app.buffers[app.current].undo() { "Undone" } else { "Nothing to undo" }
-            app.follow_cursor()
-        },
-        .Redo => {
-            app.message = if app.buffers[app.current].redo() { "Redone" } else { "Nothing to redo" }
-            app.follow_cursor()
-        },
-        .Files => app.panel = !app.panel,
-        .Cut => {
-            app.copy_out()
-            app.edit() { b => b.cut() }
-        },
-        .Copy => {
-            app.copy_out()
-            app.message = "Copied"
-        },
-        .Paste => app.paste_clipboard(),
-        .Duplicate => app.edit() { b => b.duplicate_lines() },
-        .Delete => app.edit() { b => b.delete_lines() },
-        .SelectAll => {
-            let end = app.file().len()
-            app.buffers[app.current].single()
-            app.buffers[app.current].select(0, end)
-        },
-        .Quit => app.try_quit(),
-        .Comment => app.toggle_comment(),
-        .SelectNext => {
-            if app.buffers[app.current].select_next() {
-                let count = app.file().others.len() + 1
-                if count > 1 { app.message = "$count selected" }
-                app.follow_cursor()
-            } else {
-                app.message = if app.file().has_selection() { "No more matches" } else { "No word here" }
-            }
-        },
-        .Bracket => if app.file().bracket_pair() is .Some((_, to)) {
-            app.buffers[app.current].single()
-            app.buffers[app.current].move_to(to, false)
-            app.show_cursor()
-        } else {
-            app.message = "No bracket pair here"
-        },
-        .Wrap => {
-            let wrap = !app.style(app.current).wrap
-            app.wrap_now = .Some(wrap)
-            app.message = if wrap { "Long lines wrap" } else { "Long lines scroll" }
-            app.follow_cursor()
-        },
-        .Tree => if app.tree && app.panel {
-            app.tree = false
-        } else {
-            app.panel = true
-            app.show_tree(app.root.clone())
-        },
-        .Complete => app.suggest(true),
-        .Split => app.toggle_split(),
-        .OtherSide => app.switch_side(),
-        .Trash => app.ask_trash(),
-        .Settings => app.toggle_settings(),
-        .GoTo => app.toggle_prompt(.Line, open),
-        .Open => app.toggle_prompt(.Open, open),
-        .New => app.toggle_prompt(.New, open),
-        .SaveAs => app.toggle_prompt(.SaveAs, open),
-        .FindInFolder => app.toggle_prompt(.Folder, open),
-        .Rename => app.toggle_prompt(.Rename, open),
-    }
-}
-
-pub fn App.toggle_comment(mut app: App) {
-    let first = app.file().line_text(0)
-    if comment_marks(app.file().name, first) is .Some((open, close)) {
-        app.edit() { b => b.toggle_comment(open, close) }
-    } else {
-        app.message = "This kind of file has no comments"
-    }
-}
-
-priv fn App.copy_out(mut app: App) needs { Clipboard } {
-    let text = app.file().copied_text()
-    if !Clipboard.write(text) { app.outbox = text.clone() }
-    app.clip = text
-}
-
-pub fn App.paste_clipboard(mut app: App) needs { std.sys.Fs, Clipboard } {
-    let text = match Clipboard.read() {
-        .Text { text } => text,
-        .Empty => "",
-        .Unavailable => app.clip.clone(),
-    }
-    if text.is_empty() {
-        app.message = "Nothing to paste"
-    } else {
-        app.paste(text)
-    }
 }

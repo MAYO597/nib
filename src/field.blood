@@ -60,3 +60,22 @@ pub fn first_line(text: str) -> str {
     while end < text.len() && text.byte(end) != '\n' && text.byte(end) != '\r' { end += 1 }
     text[0..end].clone()
 }
+
+/// Draws a label and the text typed after it, up to column `edge`. With `active` it has the cursor.
+pub fn draw_field(mut g: terminal.Grid, c: Palette, y: u64, edge: u64, label: str, hint: str, field: Field, active: bool) {
+    put(mut g, 2, y, 6, label, bold(c.ink, c.back))
+    let room = less(edge, 11)
+    let text = printable(field.text)
+    let caret = printable(field.text[0..field.at].clone()).str_width()
+    // A text wider than its field scrolls to keep the typing position in sight.
+    let skip = less(caret, room)
+    let from: u64 = 0
+    while from < text.len() && text[0..from].str_width() < skip { from = std.text.next_grapheme(text, from) }
+    if text.is_empty() {
+        put(mut g, 9, y, room, hint, pen(c.dim, c.back))
+    } else {
+        let style = if field.fresh && active { pen(c.back, c.ink) } else { pen(c.ink, c.back) }
+        put(mut g, 9, y, room, text[from..text.len()], style)
+    }
+    if active { terminal.set_cursor(mut g, std.num.min<u64>(9 + caret - skip, less(g.cols, 1)), y, true) }
+}

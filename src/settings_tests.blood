@@ -144,7 +144,7 @@ test "the settings file keeps everything else" {
 
 test "a settings file with a mistake stays as it is" {
     provide { std.sys.MemFs, Clipboard.Absent } {
-        for text in ["tab = \n", "colour = 1\n"] {
+        for text in ["tab = \n", "color = 1\n"] {
             let app = on_page(text)?
             click_on(mut app, "Theme", "paper")
             assert app.message.starts_with("Not saved. config.toml")
@@ -194,12 +194,12 @@ test "the page scrolls with the keys and the wheel" {
         let app = on_page("")?
         app.resize(60, 14)
         app.key(terminal.KEY_END, 0)
-        assert place_of(mut app, "Settings  ", "alt+,").1 > 0
+        assert place_of(mut app, "Markdown", "alt+p").1 > 0
         app.key(terminal.KEY_HOME, 0)
         assert app.settings.top == 0
         for _ in 0..40 { app.mouse(terminal.MOUSE_SCROLL_DOWN, 0, 40, 6) }
         let _ = drawn(mut app)
-        assert place_of(mut app, "Settings  ", "alt+,").1 > 0
+        assert place_of(mut app, "Markdown", "alt+p").1 > 0
     }
 }
 
@@ -251,7 +251,7 @@ test "typing a color" {
         assert app.settings.taking is .Nothing
         assert saved()? == "[colors.ink]\nback = \"#102030\"\n"
         assert style_at(drawn(mut app), 60, 1).bg == terminal.hex_color(0x102030)
-        // Esc keeps the colour, and a pasted one works too.
+        // Esc keeps the color, and a pasted one works too.
         click_on(mut app, "Background", "#102030")
         app.key(terminal.KEY_ESCAPE, 0)
         assert app.settings.open && app.settings.taking is .Nothing
