@@ -10,7 +10,6 @@ pub const MOST_FOUND: u64 = 500
 /// Throws away the results, which are about something else.
 pub fn App.forget_found(mut app: App) {
     app.prompt.shown.clear()
-    app.prompt.places.clear()
     app.prompt.picked = .None
     app.prompt.top = 0
 }
@@ -42,12 +41,12 @@ pub fn App.find_in_folder(mut app: App) needs { std.sys.Fs } {
             let text = app.text_of(path)
             bytes += text.len()
             app.add_found(finder, path, text)
-            full = files >= MOST_FILES || bytes >= MOST_BYTES || app.prompt.places.len() >= MOST_FOUND
+            full = files >= MOST_FILES || bytes >= MOST_BYTES || app.prompt.shown.len() >= MOST_FOUND
         }
         // The last one goes first, so that folders come by name.
         for i in 0..inside.len() { folders.push(inside[inside.len() - 1 - i].clone()) }
     }
-    let count = app.prompt.places.len()
+    let count = app.prompt.shown.len()
     if count > 0 { app.prompt.picked = .Some(0) }
     app.message = if count == 0 {
         if full { "Nothing in the first $files files" } else { "Nothing found" }
@@ -75,7 +74,7 @@ priv fn App.add_found(mut app: App, finder: Finder, path: str, text: str) {
     let start: u64 = 0
     let last: u64 = 0
     for hit in hits {
-        if app.prompt.places.len() >= MOST_FOUND { return }
+        if app.prompt.shown.len() >= MOST_FOUND { return }
         loop {
             let end = std.bytes.find_byte(text, start, text.len(), '\n')
             if end >= hit.from || end >= text.len() { break }
@@ -87,20 +86,18 @@ priv fn App.add_found(mut app: App, finder: Finder, path: str, text: str) {
         last = line
         let end = std.num.min<u64>(std.bytes.find_byte(text, start, text.len(), '\n'), start + 300)
         let shown = text[start..text.floor_char_boundary(end)].trim().clone()
-        app.prompt.shown.push(Entry { name: "$name:$line  $shown", folder: false })
-        app.prompt.places.push(Place { path: path.clone(), line, hit })
+        let place = Place { path: path.clone(), line, hit }
+        app.prompt.shown.push(Entry { name: "$name:$line  $shown", folder: false, place: .Some(place) })
     }
 }
 
-/// Opens result `index` and selects the match.
-pub fn App.go_to_found(mut app: App, index: u64) needs { std.sys.Fs } {
+/// Opens the file of result `index` and selects the match.
+pub fn App.go_to_found(mut app: App, index: u64, found: Place) needs { std.sys.Fs } {
     app.prompt.picked = .Some(index)
-    let path = app.prompt.places[index].path.clone()
-    let line = app.prompt.places[index].line
-    let hit = app.prompt.places[index].hit
+    let (line, hit) = (found.line, found.hit)
     // The prompt closes first, so that the match is brought into view in the room there is then.
     app.close_prompt()
-    if !app.open_path(path, .Some((line, 1))) { return }
+    if !app.open_path(found.path, .Some((line, 1))) { return }
     let b = app.current
     let text = app.buffers[b].text().to_owned()
     // The file may have changed since the search.

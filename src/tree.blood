@@ -57,6 +57,9 @@ priv fn moved_path(path: str, old: str, new: str) -> Option<str> {
     if clean.starts_with("$old/") { .Some("$new${clean[old.len()..clean.len()]}") } else { .None }
 }
 
+/// Whether `path` is `folder`, or is in it.
+priv fn is_inside(path: str, folder: str) -> bool { moved_path(path, folder, folder).is_some() }
+
 /// Gives the file or folder the prompt is about another name in the same folder.
 pub fn App.rename_to(mut app: App, name: str) needs { std.sys.Fs } {
     let old = std.path.normalize(app.subject())
@@ -130,12 +133,12 @@ pub fn App.answer_trash(mut app: App, asked: Asking, answer: Answer) needs { std
     let i = app.buffers.len()
     while i > 0 {
         i -= 1
-        let inside = !app.buffers[i].path.is_empty() && moved_path(app.buffers[i].path, path, path).is_some()
+        let inside = !app.buffers[i].path.is_empty() && is_inside(app.buffers[i].path, path)
         if inside && !app.buffers[i].changed && app.buffers.len() > 1 { app.drop_tab(i) }
     }
     let kept: Vec<Listed> = []
     for l in app.listed {
-        if moved_path(l.path, path, path).is_none() || app.tab_of(l.path).is_some() { kept.push(l.clone()) }
+        if !is_inside(l.path, path) || app.tab_of(l.path).is_some() { kept.push(l.clone()) }
     }
     app.listed = kept
     app.grow_tree()

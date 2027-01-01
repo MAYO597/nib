@@ -40,9 +40,7 @@ pub fn App.key(mut app: App, code: u32, mods: u8) needs { std.sys.Fs, Clipboard 
     let had_words = !app.words.is_empty()
     app.words.clear()
     if code == terminal.KEY_ESCAPE {
-        if !had_menu && app.buffers[app.current].single() { return }
-        if !had_menu && app.wants.is_some() { return app.close_prompt() }
-        if !had_menu && app.searching { app.close_search() }
+        if !had_menu { app.step_back() }
         return
     }
     // ctrl+shift+s arrives as `S` from some terminals.
@@ -54,17 +52,27 @@ pub fn App.key(mut app: App, code: u32, mods: u8) needs { std.sys.Fs, Clipboard 
             app.prompt_select_all()
             return
         }
-        if (app.in_search || app.wants.is_some()) && !works_in_search(command) { return }
+        if (!(app.focus is .Text) || app.wants.is_some()) && !works_in_search(command) { return }
         return app.run(command)
     }
     if mods == terminal.MOD_ALT && app.key_alt(plain) { return }
-    if app.in_search && app.swapping && plain == 'a' && mods == terminal.MOD_ALT { return app.swap_all() }
     let typed = (mods & (terminal.MOD_CTRL | terminal.MOD_ALT | terminal.MOD_SUPER)) == 0
     if app.wants.is_some() { return app.key_prompt(key_of(code), typed) }
-    if app.in_search { return app.key_search(code, mods, typed) }
+    if !(app.focus is .Text) { return app.key_search(code, mods, typed) }
     app.key_text(code, mods, typed)
     // The list follows the word that is being typed.
     if had_words && typed && key_of(code) is .Text { .. } | .Backspace { app.suggest(false) }
+}
+
+/// Esc undoes one thing at a time: the extra cursors, then a prompt, then find.
+priv fn App.step_back(mut app: App) {
+    if !app.file().others.is_empty() {
+        app.buffers[app.current].single()
+    } else if app.wants.is_some() {
+        app.close_prompt()
+    } else if !(app.find_rows is .Closed) {
+        app.close_search()
+    }
 }
 
 /// A message makes room again for `● changed`, but `Saved` stays until the next edit.
@@ -81,7 +89,8 @@ priv fn works_in_search(command: Command) -> bool {
     }
 }
 
-/// Alt with a number or with Left or Right goes to a tab, and with C, W or R changes how to find.
+/// Alt with a number or with Left or Right goes to a tab. In find, C, W and R change how to look and A
+/// replaces all.
 priv fn App.key_alt(mut app: App, code: u32) -> bool {
     let count = app.buffers.len()
     if code >= '1' && code <= '9' {
@@ -93,10 +102,11 @@ priv fn App.key_alt(mut app: App, code: u32) -> bool {
         app.show_tab((app.current + if code == terminal.KEY_RIGHT { 1 } else { count - 1 }) % count)
         return true
     }
-    if !app.in_search && app.wants != .Some(.Folder) { return false }
+    if app.focus is .Text && app.wants != .Some(.Folder) { return false }
     match code {
+        'a' if app.find_rows is .Replace => app.swap_all(),
         'c' => app.change_how(.Exact),
-        'w' => app.change_how(.WholeWord),
+        'w' => app.change_how(.Word),
         'r' => app.change_how(.Regex),
         _ => return false,
     }
@@ -104,14 +114,10 @@ priv fn App.key_alt(mut app: App, code: u32) -> bool {
 }
 
 /// Turns one of the ways to find on or off.
-pub fn App.change_how(mut app: App, which: Action) {
-    match which {
-        .Exact => app.search.how.exact = !app.search.how.exact,
-        .WholeWord => app.search.how.word = !app.search.how.word,
-        _ => app.search.how.regex = !app.search.how.regex,
-    }
+pub fn App.change_how(mut app: App, way: Way) {
+    app.search.how.flip(way)
     if app.wants == .Some(.Folder) { app.forget_found() }
-    if app.searching { app.search_again() }
+    if !(app.find_rows is .Closed) { app.search_again() }
 }
 
 priv fn App.key_text(mut app: App, code: u32, mods: u8, typed: bool) {
@@ -130,12 +136,12 @@ priv fn App.key_text(mut app: App, code: u32, mods: u8, typed: bool) {
         .Up => app.buffers[b].each() { b => b.go_rows(false, 1, extend, frame) },
         .Down => app.buffers[b].each() { b => b.go_rows(true, 1, extend, frame) },
         .PageUp => {
-            let _ = app.buffers[b].single()
+            app.buffers[b].single()
             app.buffers[b].scroll(false, page, frame)
             app.buffers[b].go_rows(false, page, extend, frame)
         },
         .PageDown => {
-            let _ = app.buffers[b].single()
+            app.buffers[b].single()
             app.buffers[b].scroll(true, page, frame)
             app.buffers[b].go_rows(true, page, extend, frame)
         },
@@ -184,5 +190,5 @@ pub fn App.paste(mut app: App, text: str) needs { std.sys.Fs } {
     app.calm_down()
     app.menu = .None
     if app.wants.is_some() { return app.key_prompt(.Text { text: first_line(text) }, true) }
-    if app.in_search { app.type_in_search(first_line(text)) } else { app.edit() { b => b.paste_each(text) } }
+    if app.focus is .Text { app.edit() { b => b.paste_each(text) } } else { app.type_in_search(first_line(text)) }
 }

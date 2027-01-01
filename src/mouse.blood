@@ -14,9 +14,7 @@ pub enum Action {
     SwapField
     SwapOne
     SwapAll
-    Exact
-    WholeWord
-    Regex
+    Look { way: Way }
     Plus
     /// An open file's folder in the files panel, whose tree a click shows.
     Folder { index: u64 }
@@ -42,6 +40,15 @@ pub struct Zone { pub x: u64, pub y: u64, pub width: u64, pub action: Action }
 @derive(Copy, Eq, Show)
 pub enum MenuKind { Text, Files, Node }
 
+/// An open menu, and where it was opened.
+@derive(Copy, Eq, Show)
+pub struct Menu { pub x: u64, pub y: u64, pub kind: MenuKind }
+
+/// What moves along with the pointer while the button is down: the end of the selection, the selected
+/// text on its way to byte `to`, or a tab.
+@derive(Copy, Eq, Show)
+pub enum Drag { Nothing, Selection, Text { to: Option<u64> }, Tab { index: u64 } }
+
 /// A press in the text. `count` is 2 for a double click, which selects words, and 3 for lines.
 @derive(Copy)
 priv struct Press { time: u64, x: u64, y: u64, count: u64, from: u64, to: u64 }
@@ -60,17 +67,18 @@ pub fn App.mouse(mut app: App, kind: u8, button: u8, x: u64, y: u64) needs { std
             app.calm_down()
             if button == 0 { app.click(x, y) } else if button == 2 { app.open_menu(x, y) }
         },
-        terminal.MOUSE_DRAG => if app.tab_drag is .Some(tab) {
-            app.drag_tab(tab, x, y)
-        } else if app.dragging {
-            app.drag(x, y)
+        terminal.MOUSE_DRAG => match app.drag {
+            .Nothing => {},
+            .Selection => app.drag_selection(x, y),
+            .Text { .. } => {
+                let at = app.scroll_to(x, y)
+                app.drag = .Text { to: .Some(at) }
+            },
+            .Tab { index } => app.drag_tab(index, x, y),
         },
         terminal.MOUSE_RELEASE => {
-            if app.lifting { app.drop_text(x, y) }
-            app.dragging = false
-            app.lifting = false
-            app.drop_at = .None
-            app.tab_drag = .None
+            if app.drag is .Text { to } { app.drop_text(to, x, y) }
+            app.drag = .Nothing
         },
         terminal.MOUSE_SCROLL_UP => app.wheel(false, x, y),
         terminal.MOUSE_SCROLL_DOWN => app.wheel(true, x, y),
@@ -89,17 +97,14 @@ pub fn App.zone_at(app: App, x: u64, y: u64) -> Option<Zone> {
     .None
 }
 
-/// Whether a cell is on the other side of a split view.
-priv fn App.on_other_side(app: App, x: u64, y: u64) -> bool {
-    let .Some(other) = app.other else { return false }
-    if app.divider().is_none() { return false }
-    let p = app.places_of(other)
-    x >= p.x && x < p.text_x + p.text_width && y >= TEXT_Y && y < TEXT_Y + p.height
-}
-
-priv fn App.in_text(app: App, x: u64, y: u64) -> bool {
-    let p = app.places()
-    x >= p.x && x < p.text_x + p.text_width && y >= TEXT_Y && y < TEXT_Y + p.height
+/// The tab whose text is at a cell: the current one, or the one on the other side of a split view.
+priv fn App.tab_under(app: App, x: u64, y: u64) -> Option<u64> {
+    for tab in [app.current, app.other ?? app.current] {
+        if tab != app.current && app.divider().is_none() { continue }
+        let p = app.places_of(tab)
+        if x >= p.x && x < p.text_x + p.text_width && y >= TEXT_Y && y < TEXT_Y + p.height { return .Some(tab) }
+    }
+    .None
 }
 
 priv fn App.click(mut app: App, x: u64, y: u64) needs { std.sys.Fs, Clipboard } {
@@ -112,12 +117,11 @@ priv fn App.click(mut app: App, x: u64, y: u64) needs { std.sys.Fs, Clipboard } 
     app.menu = .None
     app.words.clear()
     app.close_prompt()
-    if app.on_other_side(x, y) { app.switch_side() }
-    if !app.in_text(x, y) { return }
-    app.in_search = false
-    app.in_swap = false
-    app.dragging = true
-    let _ = app.buffers[app.current].single()
+    let .Some(tab) = app.tab_under(x, y) else { return }
+    if tab != app.current { app.switch_side() }
+    app.focus = .Text
+    app.drag = .Selection
+    app.buffers[app.current].single()
     let count: u64 = 1
     if app.pressed is .Some(last) && last.x == x && last.y == y && app.now - last.time <= DOUBLE_CLICK {
         count = last.count % 3 + 1
@@ -126,11 +130,11 @@ priv fn App.click(mut app: App, x: u64, y: u64) needs { std.sys.Fs, Clipboard } 
     let under = app.byte_under(x, y)
     if count == 1 && under >= start && under < end {
         // Perhaps the start of a drag. If not, the cursor goes here on release.
-        app.lifting = true
+        app.drag = .Text { to: .None }
         app.pressed = .Some(Press { time: app.now, x, y, count, from: under, to: under })
         return
     }
-    app.put_cursor(x, y, false)
+    app.put_cursor(x, y)
     let (from, to) = app.unit_at(count)
     app.pressed = .Some(Press { time: app.now, x, y, count, from, to })
     if count > 1 { app.buffers[app.current].select(from, to) }
@@ -155,11 +159,11 @@ priv fn App.byte_under(app: App, x: u64, y: u64) -> u64 {
 }
 
 /// Drops the dragged text, or only places the cursor when it was not dragged.
-priv fn App.drop_text(mut app: App, x: u64, y: u64) {
-    if app.drop_at is .Some(at) {
+priv fn App.drop_text(mut app: App, to: Option<u64>, x: u64, y: u64) {
+    if to is .Some(at) {
         app.edit() { b => b.move_selection(at) }
     } else {
-        app.put_cursor(x, std.num.clamp<u64>(y, TEXT_Y, TEXT_Y + app.frame().height - 1), false)
+        app.put_cursor(x, std.num.clamp<u64>(y, TEXT_Y, app.bottom() - 1))
     }
 }
 
@@ -174,35 +178,39 @@ priv fn App.drag_tab(mut app: App, tab: u64, x: u64, y: u64) {
         let stays = if index > tab { x + width >= z.x + z.width + 2 } else { x < z.x + width }
         if !stays { return }
         app.move_tab(tab, index)
-        app.tab_drag = .Some(index)
+        app.drag = .Tab { index }
         // The places on the screen are right again after the next drawing.
         app.zones.clear()
         return
     }
 }
 
-priv fn App.put_cursor(mut app: App, x: u64, y: u64, extend: bool) {
-    let frame = app.frame()
-    let b = app.current
+priv fn App.put_cursor(mut app: App, x: u64, y: u64) {
     let at = app.byte_under(x, y)
-    app.buffers[b].move_to(at, extend)
-    app.buffers[b].reveal(at, at, frame)
+    app.move_cursor(at, false)
 }
 
-/// Selects up to the pointer, and scrolls when it is above or below the text.
-priv fn App.drag(mut app: App, x: u64, y: u64) {
+priv fn App.move_cursor(mut app: App, at: u64, extend: bool) {
+    app.buffers[app.current].move_to(at, extend)
+    app.buffers[app.current].reveal(at, at, app.frame())
+}
+
+/// The byte under the pointer, after scrolling a row when the pointer is above or below the text.
+priv fn App.scroll_to(mut app: App, x: u64, y: u64) -> u64 {
     let frame = app.frame()
-    let bottom = TEXT_Y + frame.height - 1
+    let last = app.bottom() - 1
     if y < TEXT_Y {
         app.buffers[app.current].scroll(false, 1, frame)
-    } else if y > bottom {
+    } else if y > last {
         app.buffers[app.current].scroll(true, 1, frame)
     }
-    if app.lifting {
-        app.drop_at = .Some(app.byte_under(x, std.num.clamp<u64>(y, TEXT_Y, bottom)))
-        return
-    }
-    app.put_cursor(x, std.num.clamp<u64>(y, TEXT_Y, bottom), true)
+    app.byte_under(x, std.num.clamp<u64>(y, TEXT_Y, last))
+}
+
+/// Selects up to the pointer.
+priv fn App.drag_selection(mut app: App, x: u64, y: u64) {
+    let at = app.scroll_to(x, y)
+    app.move_cursor(at, true)
     // After a double or triple click the selection grows by whole words or lines.
     let .Some(press) = app.pressed else { return }
     if press.count == 1 { return }
@@ -223,7 +231,7 @@ priv fn App.wheel(mut app: App, down: bool, x: u64, y: u64) {
     if x < p.side && y >= TEXT_Y && y < TEXT_Y + p.height {
         app.panel_top = if down { app.panel_top + 3 } else { less(app.panel_top, 3) }
     } else {
-        let tab = if app.on_other_side(x, y) { app.other ?? app.current } else { app.current }
+        let tab = app.tab_under(x, y) ?? app.current
         let frame = app.frame_of(tab)
         app.buffers[tab].scroll(down, 3, frame)
     }
@@ -242,36 +250,35 @@ priv fn App.open_menu(mut app: App, x: u64, y: u64) {
             .File { index } => app.node = app.listed[index].path.clone(),
             _ => return,
         }
-        app.menu_kind = .Node
-        app.menu = .Some((x, y))
+        app.menu = .Some(Menu { x, y, kind: .Node })
         return
     }
-    if app.on_other_side(x, y) { app.switch_side() }
-    if !app.in_text(x, y) { return }
-    let _ = app.buffers[app.current].single()
+    let .Some(tab) = app.tab_under(x, y) else { return }
+    if tab != app.current { app.switch_side() }
+    app.buffers[app.current].single()
     app.pressed = .None
-    app.menu_kind = .Text
     let (from, to) = app.file().selection()
     let (anchor, caret) = (app.file().anchor, app.file().caret)
-    app.in_search = false
-    app.in_swap = false
-    app.put_cursor(x, y, false)
+    app.focus = .Text
+    app.put_cursor(x, y)
     let at = app.file().caret
     if at >= from && at < to {
         app.buffers[app.current].select(anchor, caret)
     }
-    app.menu = .Some((x, y))
+    app.menu = .Some(Menu { x, y, kind: .Text })
 }
 
 priv fn App.act(mut app: App, action: Action) needs { std.sys.Fs, Clipboard } {
     match action {
         .Nothing | .PromptField | .PromptGo | .PromptClose | .Pick { .. } | .Run { .. }
-            | .Exact | .WholeWord | .Regex => {},
+            | .Look { .. } => {},
         _ => app.close_prompt(),
     }
     if !(action is .Word { .. } | .Nothing) { app.words.clear() }
+    let menu = app.menu
+    if !(action is .Nothing) { app.menu = .None }
     match action {
-        .Exact | .WholeWord | .Regex => app.change_how(action),
+        .Look { way } => app.change_how(way),
         .Folder { index } => app.show_tree(std.path.parent(std.path.normalize(app.listed[index].path)) ?? "/"),
         .Node { index } => app.take_node(index),
         .TreeUp => app.show_tree(std.path.parent(app.root) ?? "/"),
@@ -285,30 +292,22 @@ priv fn App.act(mut app: App, action: Action) needs { std.sys.Fs, Clipboard } {
         .PromptClose => app.close_prompt(),
         .Pick { index } => app.take_entry(index),
         .Plus => {
-            app.menu = if app.menu.is_some() { .None } else { .Some((less(app.pointer_x(), 1), 1)) }
-            app.menu_kind = .Files
+            let x = if app.pointer is .Some((x, _)) { less(x, 1) } else { 0 }
+            if menu.is_none() { app.menu = .Some(Menu { x, y: 1, kind: .Files }) }
             app.node = ""
         },
         .Run { command } => app.run(command),
-        .FindThis => {
-            app.menu = .None
-            app.open_search()
-        },
+        .FindThis => app.open_search(),
         .FlipTheme => {
-            app.menu = .None
             app.flipped = true
             app.theme = if app.theme is .Ink { .Paper } else { .Ink }
         },
         .FindField => {
-            app.menu = .None
-            app.in_search = true
-            app.in_swap = false
+            app.focus = .Find
             app.search.query.fresh = false
         },
         .SwapField => {
-            app.menu = .None
-            app.in_search = true
-            app.in_swap = true
+            app.focus = .Replace
             app.swap.fresh = false
         },
         .SwapOne => app.swap_one(),
@@ -317,20 +316,17 @@ priv fn App.act(mut app: App, action: Action) needs { std.sys.Fs, Clipboard } {
         .FindNext => app.step_search(true),
         .Tab { index } => {
             app.show_tab(index)
-            app.tab_drag = .Some(index)
+            app.drag = .Tab { index }
         },
         .CloseTab { index } => app.close_tab(index),
         .File { index } => app.show_file(index),
         .Segment { index } => {
-            app.menu = .None
             let frame = app.frame()
             app.buffers[app.current].jump(index + 1, app.segments(), frame)
         },
         .Answer { answer } => app.answer(answer),
     }
 }
-
-priv fn App.pointer_x(app: App) -> u64 { if app.pointer is .Some((x, _)) { x } else { 0 } }
 
 /// How many segments the position bar has: 16, or fewer when the window is too low.
 pub fn App.segments(app: App) -> u64 { std.num.min<u64>(app.places().height, 16) }

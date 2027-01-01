@@ -2,7 +2,7 @@ namespace nib
 
 priv const CTRL: u8 = terminal.MOD_CTRL
 
-test "the mockup's config file" {
+test "a config file" {
     let c = Config.parse("""
 # ~/.config/nib/config.toml
 
@@ -29,7 +29,7 @@ files = "f5"
     assert c.command(Chord { code: 'f', mods: CTRL }) == .None
 }
 
-test "defaults match the handoff" {
+test "the defaults" {
     let c = Config.standard()
     assert c.theme == .Ink
     let keys = "sfzbxcvdkqyarong/"

@@ -1,0 +1,73 @@
+namespace nib
+
+test "the folder tree" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = labs()?
+        app.root = "/h/labs"
+        press_alt(mut app, 'b')
+        let g = drawn(mut app)
+        assert screen_row(g, 2).starts_with("  ~/labs")
+        assert screen_row(g, 3).starts_with("    ..")
+        assert screen_row(g, 4).starts_with("  ▸ shots")
+        assert screen_row(g, 5).starts_with("    a ")
+        press(mut app, 5, 4)
+        let h = drawn(mut app)
+        assert screen_row(h, 4).starts_with("  ▾ shots")
+        assert screen_row(h, 5).starts_with("    ▸ old")
+        press(mut app, 7, 6)
+        assert app.buffers[1].path == "/h/labs/shots/s.txt"
+        // Rename the folder: the open file goes along.
+        app.mouse(terminal.MOUSE_PRESS, 2, 5, 4)
+        let m = drawn(mut app)
+        assert screen_row(m, 7).contains("Rename")
+        press(mut app, 9, 7)
+        assert app.prompt.field.text == "shots"
+        type_keys(mut app, "2")
+        app.key(terminal.KEY_ENTER, 0)
+        assert app.message == "Renamed"
+        assert app.buffers[1].path == "/h/labs/shots2/s.txt"
+        assert app.buffers[1].folder == "~/labs/shots2"
+        assert std.sys.Fs.exists("/h/labs/shots2/s.txt")?
+        assert screen_row(drawn(mut app), 5).starts_with("    ▸ old")
+        app.key(terminal.KEY_F1 + 1, 0)
+        press_ctrl(mut app, 'a')
+        type_keys(mut app, "old")
+        app.key(terminal.KEY_ENTER, 0)
+        assert app.message == "old already exists"
+        app.key(terminal.KEY_ESCAPE, 0)
+        // And up to the folder above.
+        press(mut app, 5, 3)
+        assert app.root == "/h"
+        press(mut app, 5, 2)
+        assert !app.tree
+    }
+}
+
+test "throwing a file away" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = labs()?
+        app.trash = "/h/trash"
+        app.zone = 3600
+        assert app.open_path("/h/labs/notes.md", .None)
+        app.run(.Trash)
+        assert screen_row(drawn(mut app), 27).starts_with("  move notes.md to the trash?")
+        app.key(terminal.KEY_ESCAPE, 0)
+        assert std.sys.Fs.exists("/h/labs/notes.md")?
+        app.run(.Trash)
+        app.key('y', 0)
+        assert app.message == "Moved to the trash"
+        assert !std.sys.Fs.exists("/h/labs/notes.md")?
+        assert std.sys.Fs.read_text("/h/trash/files/notes.md")? == "1\n2\n3\n"
+        assert std.sys.Fs.read_text("/h/trash/info/notes.md.trashinfo")? == "[Trash Info]\nPath=/h/labs/notes.md\nDeletionDate=1970-01-01T01:00:00\n"
+        assert app.buffers.len() == 1
+        assert app.listed.len() == 1
+        // A second one of the same name, and one with changes, which stays open.
+        std.sys.write_text("/h/labs/notes.md", "x")?
+        assert app.open_path("/h/labs/notes.md", .None)
+        type_keys(mut app, "y")
+        app.run(.Trash)
+        app.key('y', 0)
+        assert std.sys.Fs.read_text("/h/trash/files/notes.md.2")? == "x"
+        assert app.buffers[1].text() == "yx"
+    }
+}

@@ -5,6 +5,26 @@ namespace nib
 @derive(Copy, Eq, Show)
 pub struct How { pub exact: bool = false, pub word: bool = false, pub regex: bool = false }
 
+/// One of those ways to look.
+@derive(Copy, Eq, Show)
+pub enum Way { Exact, Word, Regex }
+
+pub fn How.has(how: How, way: Way) -> bool {
+    match way {
+        .Exact => how.exact,
+        .Word => how.word,
+        .Regex => how.regex,
+    }
+}
+
+pub fn How.flip(mut how: How, way: Way) {
+    match way {
+        .Exact => how.exact = !how.exact,
+        .Word => how.word = !how.word,
+        .Regex => how.regex = !how.regex,
+    }
+}
+
 /// A match: bytes `from..to`.
 @derive(Copy, Eq, Show)
 pub struct Hit { pub from: u64, pub to: u64 }
@@ -65,13 +85,19 @@ priv fn stands_alone(text: str, from: u64, to: u64) -> bool {
     !before && !after
 }
 
-/// Whether the character that starts at byte `at` belongs in a word.
-pub fn is_word_at(text: str, at: u64) -> bool {
+/// What a word is made of: letters, digits and `_`, or else a run of spaces or of other marks.
+@derive(Copy, Eq)
+pub enum Kind { Word, Space, Mark }
+
+/// The kind of the character that starts at byte `at`.
+pub fn kind_of(text: str, at: u64) -> Kind {
     let code = std.text.decode_char(text, at).c
-    if code == '_' { return true }
-    let .Some(c) = std.text.Char.check(code) else { return false }
-    std.text.is_alphanumeric(c)
+    if code == '_' { return .Word }
+    let .Some(c) = std.text.Char.check(code) else { return .Mark }
+    if std.text.is_alphanumeric(c) { .Word } else if std.text.is_whitespace(c) { .Space } else { .Mark }
 }
+
+pub fn is_word_at(text: str, at: u64) -> bool { kind_of(text, at) is .Word }
 
 /// What to put in the place of `hit`. With a regular expression `$$1` is its first group.
 pub fn Finder.swap(f: Finder, text: str, hit: Hit, with: str) -> str {

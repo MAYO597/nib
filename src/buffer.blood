@@ -86,6 +86,11 @@ pub fn Buffer.line_end(b: Buffer, line: u64) -> u64 {
     if end > b.starts[line] && b.doc.text().byte(end - 1) == '\r' { end - 1 } else { end }
 }
 
+/// Where `line` ends, after its line break.
+priv fn Buffer.line_stop(b: Buffer, line: u64) -> u64 {
+    if line + 1 < b.starts.len() { b.starts[line + 1] } else { b.doc.len() }
+}
+
 pub fn Buffer.line_text(b: Buffer, line: u64) -> str {
     b.doc.text()[b.starts[line]..b.line_end(line)].clone()
 }
@@ -333,11 +338,23 @@ pub fn Buffer.toggle_comment(mut b: Buffer, open: str, close: str) {
 /// One change of several: `cut` bytes at `at` make way for `text`.
 pub struct Patch { pub at: u64, pub cut: u64, pub text: str }
 
+/// Where byte `at` goes when `patches` are made. What was cut away goes to the start of its patch.
+priv fn moved_by(at: u64, patches: Vec<Patch>) -> u64 {
+    let moved = at
+    for p in patches {
+        if at >= p.at + p.cut && at > p.at {
+            moved = moved + p.text.len() - p.cut
+        } else if at > p.at {
+            moved -= at - p.at
+        }
+    }
+    moved
+}
+
 /// Makes all `patches`, which are in order, as one undo step. The selection stays on its text.
 pub fn Buffer.rewrite(mut b: Buffer, patches: Vec<Patch>) {
     if patches.is_empty() { return }
-    let (anchor, caret) = (b.anchor, b.caret)
-    let (new_anchor, new_caret) = (anchor, caret)
+    let (anchor, caret) = (moved_by(b.anchor, patches), moved_by(b.caret, patches))
     let from = patches[0].at
     let at = from
     let out = ""
@@ -345,11 +362,9 @@ pub fn Buffer.rewrite(mut b: Buffer, patches: Vec<Patch>) {
         out.push(b.doc.text()[at..p.at])
         out.push(p.text)
         at = p.at + p.cut
-        if anchor > p.at { new_anchor = new_anchor + p.text.len() - std.num.min<u64>(p.cut, anchor - p.at) }
-        if caret > p.at { new_caret = new_caret + p.text.len() - std.num.min<u64>(p.cut, caret - p.at) }
     }
     b.replace(from, at, out, .None)
-    b.select(new_anchor, new_caret)
+    b.select(anchor, caret)
 }
 
 /// Swaps the lines the selection touches with the line above or below them.
@@ -395,34 +410,17 @@ pub fn Buffer.become(mut b: Buffer, text: str) {
     while same < most - from && old.byte(old.len() - 1 - same) == text.byte(text.len() - 1 - same) { same += 1 }
     while !old.is_char_boundary(old.len() - same) || !text.is_char_boundary(text.len() - same) { same -= 1 }
     let to = old.len() - same
-    let caret = b.caret
-    b.replace(from, to, text[from..text.len() - same].clone(), .None)
-    let at = if caret <= from { caret } else if caret >= to { text.len() - (old.len() - caret) } else { from }
-    b.move_to(at, false)
+    b.rewrite([Patch { at: from, cut: to - from, text: text[from..text.len() - same].clone() }])
+    b.move_to(b.caret, false)
 }
 
 /// Replaces each of `hits` with the text at the same place in `texts`, as one undo step. The cursor
 /// stays with the text around it.
 pub fn Buffer.replace_all(mut b: Buffer, hits: Vec<Hit>, texts: Vec<str>) {
-    if hits.is_empty() { return }
-    let caret = b.caret
-    let moved = caret
-    let end = hits[hits.len() - 1].to
-    let at = hits[0].from
-    let out = ""
-    for i in 0..hits.len() {
-        let hit = hits[i]
-        out.push(b.doc.text()[at..hit.from])
-        if caret >= hit.to {
-            moved = moved + texts[i].len() - (hit.to - hit.from)
-        } else if caret > hit.from {
-            moved = moved - (caret - hit.from)
-        }
-        out.push(texts[i])
-        at = hit.to
-    }
-    b.replace(hits[0].from, end, out, .None)
-    b.move_to(moved, false)
+    let patches: Vec<Patch> = []
+    for i in 0..hits.len() { patches.push(Patch { at: hits[i].from, cut: hits[i].to - hits[i].from, text: texts[i].clone() }) }
+    b.rewrite(patches)
+    b.move_to(b.caret, false)
 }
 
 /// Pastes `text` as one edit, with this file's line breaks.
@@ -476,9 +474,7 @@ pub fn Buffer.erase_word_forward(mut b: Buffer) {
 /// The bytes of the lines the selection touches, with the last line break.
 priv fn Buffer.whole_lines(b: Buffer) -> (u64, u64) {
     let (from, to) = b.selection()
-    let last = b.line_of(to)
-    let end = if last + 1 < b.starts.len() { b.starts[last + 1] } else { b.doc.len() }
-    (b.starts[b.line_of(from)], end)
+    (b.starts[b.line_of(from)], b.line_stop(b.line_of(to)))
 }
 
 /// What Cut and Copy take: the selection, or the whole line when nothing is selected. Of several
@@ -669,17 +665,7 @@ pub fn Buffer.go_word_right(mut b: Buffer, extend: bool) {
 
 // Words
 
-/// What a word is made of: letters, digits and `_`, or else a run of spaces or of other marks.
-@derive(Copy, Eq)
-pub enum Kind { Word, Space, Mark }
-
-/// The kind of the character that starts at byte `at`.
-pub fn Buffer.kind_at(b: Buffer, at: u64) -> Kind {
-    let code = std.text.decode_char(b.doc.text(), at).c
-    if code == '_' { return .Word }
-    let .Some(c) = std.text.Char.check(code) else { return .Mark }
-    if std.text.is_alphanumeric(c) { .Word } else if std.text.is_whitespace(c) { .Space } else { .Mark }
-}
+pub fn Buffer.kind_at(b: Buffer, at: u64) -> Kind { kind_of(b.doc.text(), at) }
 
 pub fn Buffer.kind_before(b: Buffer, at: u64) -> Kind { b.kind_at(std.text.prev_grapheme(b.doc.text(), at)) }
 
@@ -701,7 +687,7 @@ pub fn Buffer.word_at(b: Buffer, at: u64) -> (u64, u64) {
 /// The line at byte `at`, with its line break.
 pub fn Buffer.whole_line_at(b: Buffer, at: u64) -> (u64, u64) {
     let line = b.line_of(at)
-    (b.starts[line], if line + 1 < b.starts.len() { b.starts[line + 1] } else { b.doc.len() })
+    (b.starts[line], b.line_stop(line))
 }
 
 /// Where `query` occurs, looking in the given way.

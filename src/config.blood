@@ -78,22 +78,26 @@ priv fn Config.complain(mut c: Config, problem: str) {
     if c.problem.is_empty() { c.problem = "config.toml: $problem" }
 }
 
+/// What `value` says, or `old` with a complaint when it is no yes or no.
+priv fn Config.flag(mut c: Config, key: str, value: toml.Value, old: bool) -> bool {
+    if value is toml.Value.Bool { v } { return v }
+    c.complain("$key is true or false")
+    old
+}
+
 priv fn Config.set(mut c: Config, key: str, value: toml.Value) {
     match key {
-        "theme" => match value {
-            toml.Value.Str { v } => match v {
-                "ink" => c.theme = .Ink,
-                "paper" => c.theme = .Paper,
-                "system" => c.theme = .System,
-                _ => c.complain("theme is ink, paper or system"),
-            },
+        "theme" => match if value is toml.Value.Str { v } { v } else { "" } {
+            "ink" => c.theme = .Ink,
+            "paper" => c.theme = .Paper,
+            "system" => c.theme = .System,
             _ => c.complain("theme is ink, paper or system"),
         },
-        "mouse" => if value is toml.Value.Bool { v } { c.mouse = v } else { c.complain("mouse is true or false") },
-        "line_numbers" => if value is toml.Value.Bool { v } { c.line_numbers = v } else { c.complain("line_numbers is true or false") },
-        "wrap" => if value is toml.Value.Bool { v } { c.wrap = v } else { c.complain("wrap is true or false") },
-        "auto_close" => if value is toml.Value.Bool { v } { c.auto_close = v } else { c.complain("auto_close is true or false") },
-        "clean_on_save" => if value is toml.Value.Bool { v } { c.clean_on_save = v } else { c.complain("clean_on_save is true or false") },
+        "mouse" => c.mouse = c.flag(key, value, c.mouse),
+        "line_numbers" => c.line_numbers = c.flag(key, value, c.line_numbers),
+        "wrap" => c.wrap = c.flag(key, value, c.wrap),
+        "auto_close" => c.auto_close = c.flag(key, value, c.auto_close),
+        "clean_on_save" => c.clean_on_save = c.flag(key, value, c.clean_on_save),
         "tab" => if value is toml.Value.Int { v } && v >= 1 && v <= 16 { c.tab = v.to_u64() } else { c.complain("tab is a number from 1 to 16") },
         "keys" => if value is toml.Value.Table { entries } {
             for entry in entries { c.bind(entry.key, entry.value) }

@@ -10,9 +10,7 @@ pub fn App.show_tab(mut app: App, index: u64) {
     app.message = ""
     app.menu = .None
     app.words.clear()
-    app.dragging = false
-    app.lifting = false
-    app.drop_at = .None
+    app.drag = .Nothing
     app.pressed = .None
 }
 
@@ -49,8 +47,10 @@ pub fn App.switch_side(mut app: App) {
     app.pressed = .None
 }
 
-/// After tab `index` is gone, the numbers of the others move. `true` when it was the current one.
-priv fn App.renumber(mut app: App, index: u64) -> bool {
+/// Takes tab `index` away, after which the numbers of the others move. `true` when it was the current
+/// one and no other side takes its place.
+priv fn App.remove_tab(mut app: App, index: u64) -> bool {
+    let _ = try app.buffers.remove(index)
     app.search.seen = .None
     if app.other is .Some(other) {
         if other == index || app.current == index {
@@ -131,9 +131,7 @@ pub fn App.open_path(mut app: App, path: str, spot: Option<(u64, u64)>) -> bool 
     // The empty text nib starts with makes way for the first file.
     for i in 0..app.current {
         if !app.buffers[i].is_unused() { continue }
-        let _ = try app.buffers.remove(i)
-        app.current -= 1
-        if app.other is .Some(other) { app.other = if other == i { .None } else if other > i { .Some(other - 1) } else { .Some(other) } }
+        let _ = app.remove_tab(i)
         break
     }
     app.list(app.current)
@@ -158,13 +156,9 @@ pub fn App.settle(mut app: App, index: u64, spot: Option<(u64, u64)>) needs { st
 
 /// Moves the cursor to a line and character and brings them into view.
 pub fn App.go_to(mut app: App, line: u64, character: u64) {
-    let b = app.current
-    let frame = app.frame()
-    let _ = app.buffers[b].single()
-    app.buffers[b].go_to(line, character)
-    let at = app.buffers[b].caret
-    app.buffers[b].bring_up(at, frame)
-    app.buffers[b].reveal(at, at, frame)
+    app.buffers[app.current].single()
+    app.buffers[app.current].go_to(line, character)
+    app.show_cursor()
 }
 
 /// Remembers where the cursor is in tabs `from..to`.
@@ -193,8 +187,7 @@ pub fn App.close_tab(mut app: App, index: u64) needs { std.sys.Fs } {
 pub fn App.drop_tab(mut app: App, index: u64) needs { std.sys.Fs } {
     app.forget_copy(index)
     app.remember_spots(index, index + 1)
-    let _ = try app.buffers.remove(index)
-    if app.renumber(index) { app.show_tab(0) }
+    if app.remove_tab(index) { app.show_tab(0) }
 }
 
 pub fn App.show_file(mut app: App, index: u64) needs { std.sys.Fs } {

@@ -5,6 +5,14 @@ namespace nib
 @derive(Copy, Eq)
 priv struct Seen { tab: u64, revision: u64 }
 
+/// Which rows are open below the text.
+@derive(Copy, Eq, Show)
+pub enum FindRows { Closed, Find, Replace }
+
+/// Where typed text goes: in the file, in the text to look for, or in what replaces it.
+@derive(Copy, Eq, Show)
+pub enum Focus { Text, Find, Replace }
+
 pub struct Search {
     pub query: Field = Field {}
     pub how: How = How {}
@@ -22,16 +30,16 @@ pub fn App.key_search(mut app: App, code: u32, mods: u8, typed: bool) {
     let back = (mods & terminal.MOD_SHIFT) != 0
     let key = key_of(code)
     match key {
-        .Enter => return if app.in_swap { app.swap_one() } else { app.step_search(!back) },
+        .Enter => return if app.focus is .Replace { app.swap_one() } else { app.step_search(!back) },
         .Down => return app.step_search(true),
         .Up => return app.step_search(false),
         .Tab => {
-            if app.swapping { app.in_swap = !app.in_swap }
+            if app.find_rows is .Replace { app.focus = if app.focus is .Replace { .Find } else { .Replace } }
             return
         },
         _ => {},
     }
-    if app.in_swap {
+    if app.focus is .Replace {
         let _ = app.swap.key(key, typed)
     } else if app.search.query.key(key, typed) {
         app.search_again()
@@ -39,7 +47,7 @@ pub fn App.key_search(mut app: App, code: u32, mods: u8, typed: bool) {
 }
 
 pub fn App.type_in_search(mut app: App, text: str) {
-    if app.in_swap {
+    if app.focus is .Replace {
         app.swap.insert(text)
     } else {
         app.search.query.insert(text)
@@ -56,7 +64,7 @@ pub fn App.search_again(mut app: App) {
 
 /// Looks for the query again when the file or its text changed.
 pub fn App.refresh_hits(mut app: App) {
-    if !app.searching { return }
+    if app.find_rows is .Closed { return }
     let now = Seen { tab: app.current, revision: app.file().revision() }
     if app.search.seen is .Some(seen) && seen == now { return }
     let valid = Finder.new(app.search.query.text, app.search.how).is_some()
@@ -79,22 +87,26 @@ pub fn App.step_search(mut app: App, forward: bool) {
     app.search.hit = if forward { (app.search.hit + 1) % count } else { (app.search.hit + count - 1) % count }
     app.search.walked = true
     app.search.query.fresh = false
+    app.bring_up_hit()
+}
+
+priv fn App.bring_up_hit(mut app: App) {
+    if app.search.hits.is_empty() { return }
     app.buffers[app.current].bring_up(app.search.hits[app.search.hit].from, app.frame())
     app.reveal_hit()
 }
 
 /// Opens the search field, with the selected text in it if there is any.
 pub fn App.open_search(mut app: App) {
-    let _ = app.buffers[app.current].single()
+    app.buffers[app.current].single()
     let (from, _) = app.file().selection()
     let wanted = first_line(app.file().selected())
-    app.searching = true
-    app.in_search = true
+    if app.find_rows is .Closed { app.find_rows = .Find }
+    app.focus = .Find
     if !wanted.is_empty() {
         let size = wanted.len()
         app.search = Search { query: Field { text: wanted, at: size }, how: app.search.how }
     }
-    app.in_swap = false
     app.search.walked = false
     app.search.query.at = app.search.query.text.len()
     app.search.query.fresh = !app.search.query.text.is_empty()
@@ -106,15 +118,13 @@ pub fn App.open_search(mut app: App) {
 }
 
 pub fn App.close_search(mut app: App) {
-    if app.in_search && app.search.walked && !app.search.hits.is_empty() {
+    if !(app.focus is .Text) && app.search.walked && !app.search.hits.is_empty() {
         let hit = app.search.hits[app.search.hit]
-        let _ = app.buffers[app.current].single()
+        app.buffers[app.current].single()
         app.buffers[app.current].select(hit.from, hit.to)
     }
-    app.searching = false
-    app.in_search = false
-    app.swapping = false
-    app.in_swap = false
+    app.find_rows = .Closed
+    app.focus = .Text
     app.follow_cursor()
 }
 
@@ -123,13 +133,12 @@ pub fn App.close_search(mut app: App) {
 /// Opens the row to replace with, or closes the search when it is already open. Keys go to the
 /// new row when it is clear what to look for.
 pub fn App.toggle_swap(mut app: App) {
-    if app.swapping { return app.close_search() }
+    if app.find_rows is .Replace { return app.close_search() }
     let selected = app.file().has_selection()
-    let known = selected || (app.searching && !app.search.query.text.is_empty())
-    if !app.searching || (!app.in_search && selected) { app.open_search() }
-    app.swapping = true
-    app.in_search = true
-    app.in_swap = known
+    let known = selected || (app.find_rows is .Find && !app.search.query.text.is_empty())
+    if app.find_rows is .Closed || (app.focus is .Text && selected) { app.open_search() }
+    app.find_rows = .Replace
+    app.focus = if known { .Replace } else { .Find }
     app.swap.at = app.swap.text.len()
     app.swap.fresh = !app.swap.text.is_empty()
     app.reveal_hit()
@@ -151,10 +160,7 @@ pub fn App.swap_one(mut app: App) {
     app.search.hit = if next < app.search.hits.len() { next } else { 0 }
     app.search.walked = true
     app.swap.fresh = false
-    if !app.search.hits.is_empty() {
-        app.buffers[app.current].bring_up(app.search.hits[app.search.hit].from, app.frame())
-        app.reveal_hit()
-    }
+    app.bring_up_hit()
     app.message = "Replaced"
 }
 

@@ -43,6 +43,9 @@ pub fn App.question(app: App, asking: Asking) -> (str, Vec<Choice>) {
     }
 }
 
+/// The next time the user quits, nib asks about every file again.
+pub fn App.stop_quitting(mut app: App) { for b in mut app.buffers { b.abandoned = false } }
+
 pub fn App.try_quit(mut app: App) needs { std.sys.Fs } {
     for i in 0..app.buffers.len() {
         if app.buffers[i].changed && !app.buffers[i].abandoned {
@@ -72,38 +75,41 @@ pub fn App.key_answer(mut app: App, code: u32) needs { std.sys.Fs } {
 pub fn App.answer(mut app: App, answer: Answer) needs { std.sys.Fs } {
     let .Some(asked) = app.asking else { return }
     app.asking = .None
-    let then: Then = match asked {
-        .Restore => return app.answer_restore(answer),
-        .Trash | .Forever => return app.answer_trash(asked, answer),
-        .Close => .Close,
-        .Quit => .Quit,
-        .SaveOver { then } | .Overwrite { then } | .Sudo { then } => then,
-    }
-    let go_on = match asked {
-        .Close | .Quit => answer is .No || (answer is .Yes && app.save(then)),
-        .Overwrite { .. } => {
+    match asked {
+        .Restore => app.answer_restore(answer),
+        .Trash | .Forever => app.answer_trash(asked, answer),
+        .Close => app.answer_unsaved(answer, .Close),
+        .Quit => app.answer_unsaved(answer, .Quit),
+        .Overwrite { then } => {
             if answer is .No { app.reload() }
-            answer is .Yes && app.write_file(then)
+            let saved = answer is .Yes && app.write_file(then)
+            app.finish(saved, then)
         },
-        .SaveOver { .. } => answer is .Yes && app.write_file(then),
-        .Sudo { .. } => {
-            if answer is .Yes { return app.start_sudo(then) }
+        .SaveOver { then } => {
+            let saved = answer is .Yes && app.write_file(then)
+            app.finish(saved, then)
+        },
+        .Sudo { then } => if answer is .Yes {
+            app.start_sudo(then)
+        } else {
             app.message = "Not saved"
-            false
+            app.finish(false, then)
         },
-        .Restore | .Trash | .Forever => false,
     }
-    // Saving may have led to another question, or to one for a name.
-    if app.asking.is_some() || app.wants.is_some() { return }
+}
+
+priv fn App.answer_unsaved(mut app: App, answer: Answer, then: Then) needs { std.sys.Fs } {
+    let go_on = answer is .No || (answer is .Yes && app.save(then))
     app.finish(go_on, then)
 }
 
 /// Goes on with `then` after the current file was saved or given up, or stays when `go_on` is
-/// `false`.
+/// `false`. When saving led to another question, or to one for a name, that one goes on later.
 pub fn App.finish(mut app: App, go_on: bool, then: Then) needs { std.sys.Fs } {
+    if app.asking.is_some() || app.wants.is_some() { return }
     if !go_on {
         app.save_to = ""
-        for b in mut app.buffers { b.abandoned = false }
+        app.stop_quitting()
         return
     }
     match then {

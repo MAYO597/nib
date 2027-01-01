@@ -60,8 +60,7 @@ pub fn App.write_file(mut app: App, then: Then) -> bool needs { std.sys.Fs } {
         true
     } catch {
         std.sys.IoError { kind, .. } => {
-            let is_root = std.os.current_euid() is .Some(id) && id == 0
-            if kind is .Denied | .NotPermitted && !is_root && app.memory.is_some() {
+            if kind is .Denied | .NotPermitted && !is_root() && app.memory.is_some() {
                 app.asking = .Some(.Sudo { then })
             } else {
                 app.message = "Not saved: ${kind.message()}"

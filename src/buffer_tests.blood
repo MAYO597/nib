@@ -456,7 +456,7 @@ test "selecting the next match and typing in all places" {
     assert cursors(b).len() == 3
     assert b.redo()
     assert b.text() == "xyz two xyz\ntwo One xyz"
-    assert !b.single()
+    assert b.others.is_empty()
 }
 
 test "the search for the next match wraps around" {

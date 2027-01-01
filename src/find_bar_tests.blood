@@ -1,0 +1,150 @@
+namespace nib
+
+test "replace one and replace all" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = one_file("dir a\ndir b\nDIR c\n")?
+        press_ctrl(mut app, 'r')
+        assert !(app.focus is .Replace)
+        type_keys(mut app, "dir")
+        app.key(terminal.KEY_TAB, 0)
+        type_keys(mut app, "dirs")
+        let g = drawn(mut app)
+        assert screen_row(g, 26) == "  find › dir                                         1 of 3   Aa   word   .*    ↑ back   ↓ next   close"
+        assert screen_row(g, 27) == "  with › dirs                                                                 replace Enter   all alt+a"
+        assert screen_row(g, 28).starts_with("────")
+        assert screen_row(g, 29).starts_with("  save ^S")
+        app.key(terminal.KEY_ENTER, 0)
+        assert app.buffers[0].text() == "dirs a\ndir b\nDIR c\n"
+        // It goes on after the new text, although that has a match in it.
+        assert app.search.hit == 1
+        app.key('a', terminal.MOD_ALT)
+        assert app.buffers[0].text() == "dirss a\ndirs b\ndirs c\n"
+        assert app.message == "Replaced 3"
+        press_ctrl(mut app, 'z')
+        assert app.buffers[0].text() == "dirs a\ndir b\nDIR c\n"
+        let _ = drawn(mut app)
+        press(mut app, 79, 27)
+        assert app.buffers[0].text() == "dirs a\ndirs b\nDIR c\n"
+        app.key(terminal.KEY_ESCAPE, 0)
+        assert app.find_rows is .Closed && app.focus is .Text
+    }
+}
+
+test "replace starts from the selected text, and its button from find" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = one_file("x yy x\n")?
+        app.buffers[0].select(2, 4)
+        press_ctrl(mut app, 'r')
+        assert app.focus is .Replace
+        type_keys(mut app, "z")
+        app.key(terminal.KEY_ENTER, 0)
+        assert app.buffers[0].text() == "x z x\n"
+        app.key(terminal.KEY_ENTER, 0)
+        assert app.message == "Nothing to replace"
+        press_ctrl(mut app, 'r')
+        assert app.find_rows is .Closed
+        app.buffers[0].move_to(0, false)
+        press_ctrl(mut app, 'f')
+        type_keys(mut app, "x")
+        let _ = drawn(mut app)
+        press(mut app, 72, 27)
+        assert app.find_rows is .Replace && app.focus is .Replace
+        assert app.swap.fresh
+        // An empty row takes the matches out.
+        app.key(terminal.KEY_BACKSPACE, 0)
+        app.key('a', terminal.MOD_ALT)
+        assert app.buffers[0].text() == " z \n"
+    }
+}
+
+test "the next match is selected and typed in as well" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = one_file("dir a dir\nDir dir\n")?
+        press_ctrl(mut app, 'e')
+        press_ctrl(mut app, 'e')
+        press_ctrl(mut app, 'e')
+        assert app.message == "3 selected"
+        press_ctrl(mut app, 'e')
+        assert app.message == "No more matches"
+        let g = drawn(mut app)
+        let x = app.places().text_x
+        let c = app.theme.palette()
+        assert style_at(g, x, 2).bg == c.ink && style_at(g, x + 6, 2).bg == c.ink && style_at(g, x + 4, 3).bg == c.ink
+        assert style_at(g, x, 3).bg == c.back
+        press_ctrl(mut app, 'c')
+        type_keys(mut app, "x")
+        press_ctrl(mut app, 'v')
+        assert app.buffers[0].text() == "xdir a xdir\nDir xdir\n"
+        app.key(terminal.KEY_ESCAPE, 0)
+        type_keys(mut app, "!")
+        assert app.buffers[0].text() == "xdir a xdir\nDir xdir!\n"
+        press_ctrl(mut app, 'z')
+        press_ctrl(mut app, 'z')
+        press_ctrl(mut app, 'z')
+        assert app.buffers[0].text() == "dir a dir\nDir dir\n"
+    }
+}
+
+test "finding in the folder" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = labs()?
+        app.root = "/h/labs"
+        std.sys.write_text("/h/labs/shots/deep.txt", "a\n  Nmap nmap\n")?
+        std.sys.write_text("/h/labs/.hidden", "nmap")?
+        std.sys.write_text("/h/labs/zero", "nmap\u{0}")?
+        type_keys(mut app, "nmap ")
+        press_alt(mut app, 'f')
+        type_keys(mut app, "nmap")
+        app.key(terminal.KEY_ENTER, 0)
+        assert app.message == "2 found"
+        let g = drawn(mut app)
+        assert screen_row(g, 23).contains("│ a:1  nmap one")
+        assert screen_row(g, 24).contains("│ shots/deep.txt:2  Nmap nmap")
+        app.key(terminal.KEY_DOWN, 0)
+        app.key(terminal.KEY_ENTER, 0)
+        assert app.buffers[1].path == "/h/labs/shots/deep.txt"
+        assert app.buffers[1].selected() == "Nmap"
+        // Again: the results are still there.
+        app.buffers[1].move_to(0, false)
+        press_alt(mut app, 'f')
+        assert app.prompt.shown.len() == 2
+        press_alt(mut app, 'c')
+        assert app.prompt.shown.is_empty()
+        app.key(terminal.KEY_ENTER, 0)
+        app.key(terminal.KEY_DOWN, 0)
+        app.key(terminal.KEY_ENTER, 0)
+        assert app.buffers[1].selection() == (9, 13)
+        press_alt(mut app, 'f')
+        press_ctrl(mut app, 'a')
+        type_keys(mut app, "nothing like it")
+        app.key(terminal.KEY_ENTER, 0)
+        assert app.message == "Nothing found"
+    }
+}
+
+test "ways to find in the search row" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = one_file("dir Dir dirs\n")?
+        press_ctrl(mut app, 'f')
+        type_keys(mut app, "dir")
+        assert app.search.hits.len() == 3
+        press_alt(mut app, 'w')
+        assert app.search.hits.len() == 2
+        press_alt(mut app, 'c')
+        assert app.search.hits.len() == 1
+        press_alt(mut app, 'w')
+        press_alt(mut app, 'c')
+        let _ = drawn(mut app)
+        for z in app.zones.clone() { if z.action == (Action.Look { way: .Regex }) { press(mut app, z.x, z.y) } }
+        press_ctrl(mut app, 'r')
+        app.focus = .Find
+        app.search.query = Field {}
+        type_keys(mut app, "(d)(ir")
+        assert screen_row(drawn(mut app), 26).contains("not a regex")
+        type_keys(mut app, ")")
+        app.key(terminal.KEY_TAB, 0)
+        type_keys(mut app, "$$2$$1")
+        press_alt(mut app, 'a')
+        assert app.buffers[0].text() == "ird irD irds\n"
+    }
+}

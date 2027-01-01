@@ -100,12 +100,8 @@ priv fn Buffer.set_selections(mut b: Buffer, sels: Vec<Sel>, main: u64) {
     b.goal = kept[index].goal
 }
 
-/// Goes back to one cursor. `false` when there was only one.
-pub fn Buffer.single(mut b: Buffer) -> bool {
-    let many = !b.others.is_empty()
-    b.others.clear()
-    many
-}
+/// Goes back to one cursor.
+pub fn Buffer.single(mut b: Buffer) { b.others.clear() }
 
 /// Selects the word at the cursor, or else the next place with the selected text as well. `false`
 /// when there is no such place.

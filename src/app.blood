@@ -19,18 +19,13 @@ pub struct App {
     pub listed: Vec<Listed> = []
     pub panel: bool
     pub panel_top: u64 = 0
-    pub searching: bool = false
-    /// Keys go to the search field instead of the text.
-    pub in_search: bool = false
+    pub find_rows: FindRows = .Closed
+    /// What gets the keys when nib asks for nothing.
+    pub focus: Focus = .Text
     pub search: Search = Search {}
-    /// The row to replace with is open, below the search field.
-    pub swapping: bool = false
-    /// Keys go to that row instead of the search field.
-    pub in_swap: bool = false
+    /// The text to replace with.
     pub swap: Field = Field {}
-    /// Where the right-click menu is open.
-    pub menu: Option<(u64, u64)> = .None
-    pub menu_kind: MenuKind = .Text
+    pub menu: Option<Menu> = .None
     /// The row that asks for a line or a path.
     pub wants: Option<Wants> = .None
     pub prompt: Prompt = Prompt {}
@@ -65,12 +60,7 @@ pub struct App {
     pub asking: Option<Asking> = .None
     pub message: str = ""
     pub pointer: Option<(u64, u64)> = .None
-    priv dragging: bool = false
-    /// The selected text is being dragged, to `drop_at`.
-    priv lifting: bool = false
-    pub drop_at: Option<u64> = .None
-    /// The tab that is being dragged.
-    priv tab_drag: Option<u64> = .None
+    priv drag: Drag = .Nothing
     priv pressed: Option<Press> = .None
     /// When the event at hand arrived, in nanoseconds from some fixed point.
     pub now: u64 = 0
@@ -154,8 +144,16 @@ priv const LEAST_SIDE: u64 = 20
 
 /// How many rows the search or a question takes, with the line under it.
 pub fn App.strip(app: App) -> u64 {
-    if app.asking.is_some() || app.wants.is_some() { 2 } else if !app.searching { 0 } else if app.swapping { 3 } else { 2 }
+    if app.asking.is_some() || app.wants.is_some() { return 2 }
+    match app.find_rows {
+        .Closed => 0,
+        .Find => 2,
+        .Replace => 3,
+    }
 }
+
+/// The row below the text, where the line is.
+pub fn App.bottom(app: App) -> u64 { TEXT_Y + app.places().height }
 
 /// The files panel gives way when it would leave under 20 columns for the text.
 pub fn App.shows_panel(app: App) -> bool { app.panel && app.cols >= PANEL_WIDTH + 20 && !app.picking_first() }
@@ -177,6 +175,13 @@ pub fn App.follow_cursor(mut app: App) {
     app.buffers[app.current].reveal(caret, caret, frame)
 }
 
+/// Brings the cursor into view after a jump, a few rows from the top when it was out of sight.
+pub fn App.show_cursor(mut app: App) {
+    let at = app.file().caret
+    app.buffers[app.current].bring_up(at, app.frame())
+    app.follow_cursor()
+}
+
 pub fn App.resize(mut app: App, cols: u64, rows: u64) {
     app.cols = cols
     app.rows = rows
@@ -188,23 +193,14 @@ pub fn App.resize(mut app: App, cols: u64, rows: u64) {
 
 pub fn App.run(mut app: App, command: Command) needs { std.sys.Fs, Clipboard } {
     app.menu = .None
-    let prompt: Option<Wants> = match command {
-        .GoTo => .Some(.Line),
-        .Open => .Some(.Open),
-        .New => .Some(.New),
-        .SaveAs => .Some(.SaveAs),
-        .FindInFolder => .Some(.Folder),
-        .Rename => .Some(.Rename),
-        _ => .None,
-    }
-    if prompt is .Some(wants) { return app.toggle_prompt(wants) }
+    let open = app.wants
     if !(command is .Paste) { app.close_prompt() }
     if app.asking.is_some() { return }
     match command {
         .Save => { let _ = app.save(.Stay) },
         .Find => {
-            let again = app.searching && !app.in_search && app.file().has_selection()
-            if app.searching && !again { app.close_search() } else { app.open_search() }
+            let again = app.focus is .Text && app.file().has_selection()
+            if app.find_rows is .Closed || again { app.open_search() } else { app.close_search() }
         },
         .Replace => app.toggle_swap(),
         .Undo => {
@@ -229,7 +225,7 @@ pub fn App.run(mut app: App, command: Command) needs { std.sys.Fs, Clipboard } {
         .Delete => app.edit() { b => b.delete_lines() },
         .SelectAll => {
             let end = app.file().len()
-            let _ = app.buffers[app.current].single()
+            app.buffers[app.current].single()
             app.buffers[app.current].select(0, end)
         },
         .Quit => app.try_quit(),
@@ -244,10 +240,9 @@ pub fn App.run(mut app: App, command: Command) needs { std.sys.Fs, Clipboard } {
             }
         },
         .Bracket => if app.file().bracket_pair() is .Some((_, to)) {
-            let _ = app.buffers[app.current].single()
+            app.buffers[app.current].single()
             app.buffers[app.current].move_to(to, false)
-            app.buffers[app.current].bring_up(to, app.frame())
-            app.follow_cursor()
+            app.show_cursor()
         } else {
             app.message = "No bracket pair here"
         },
@@ -266,7 +261,12 @@ pub fn App.run(mut app: App, command: Command) needs { std.sys.Fs, Clipboard } {
         .Split => app.toggle_split(),
         .OtherSide => app.switch_side(),
         .Trash => app.ask_trash(),
-        .Open | .New | .SaveAs | .GoTo | .FindInFolder | .Rename => {},
+        .GoTo => app.toggle_prompt(.Line, open),
+        .Open => app.toggle_prompt(.Open, open),
+        .New => app.toggle_prompt(.New, open),
+        .SaveAs => app.toggle_prompt(.SaveAs, open),
+        .FindInFolder => app.toggle_prompt(.Folder, open),
+        .Rename => app.toggle_prompt(.Rename, open),
     }
 }
 
