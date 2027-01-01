@@ -111,7 +111,7 @@ test "the settings file keeps everything else" {
     provide { std.sys.MemFs, Clipboard.Absent } {
         let app = on_page("# mine\ntab = 2   # narrow\n\n[keys]\n# saves\nsave = \"ctrl+s\"\n")?
         click_on(mut app, "Tab width", "+")
-        click_on(mut app, "Wrap", "on")
+        click_on(mut app, "Wrap", " on ")
         assert app.config.tab == 3 && app.config.wrap
         click_on(mut app, "Find in folder", "alt+f")
         press_alt(mut app, 'x')

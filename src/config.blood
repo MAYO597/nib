@@ -227,7 +227,8 @@ priv fn key_code(key: str) -> u32 {
     }
     if key.is_empty() { return 0 }
     let first = std.text.decode_char(key, 0)
-    if first.len == key.len() { first.c } else { 0 }
+    // The arrows and such have codes too, but no name to write down.
+    if first.len == key.len() && key_of(first.c) is .Text { .. } { first.c } else { 0 }
 }
 
 /// The command a key press runs.
