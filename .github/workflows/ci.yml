@@ -108,6 +108,11 @@ jobs:
       - run: blood check
       - run: blood build nib.main -o nib.exe
       - run: ./nib.exe --help
+      - name: Check that nib needs no Visual C++ runtime
+        shell: pwsh
+        run: |
+          $text = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes("nib.exe"))
+          if ($text -match "(?i)(vcruntime|msvcp)\d+\w*\.dll") { throw "nib.exe needs $($Matches[0])" }
       - run: blood test src
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

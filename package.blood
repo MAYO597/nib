@@ -19,6 +19,7 @@ Package {
             "GlobalFree", "GlobalLock", "GlobalUnlock", "lstrlenW", "lstrcpynW", "lstrcpyW", "SHFileOperationW",
             "CreateFileW", "SetStdHandle",
         ]
-        windows: Link { libs: ["user32", "shell32"] }
+        // The last one puts the Visual C++ runtime in `nib.exe`, because not every Windows has that DLL.
+        windows: Link { libs: ["user32", "shell32", "libvcruntime"] }
     }
 }

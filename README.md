@@ -38,9 +38,10 @@ and you can change every color in them.
 
 ## Install
 
-nib runs on Linux. This branch adds macOS 15 or newer on Apple silicon, and Windows 10 and 11. **Nobody has used
-it there yet.** Build it on the system it is for; on Windows that also needs the MSVC C++ Build Tools and the
-Windows SDK.
+nib runs on Linux. This branch adds Windows 10 and 11, and macOS 15 or newer on Apple silicon. It was tried by hand on
+Windows 11 in Windows Terminal. **Nobody has used it on Windows 10 or macOS yet**, but all tests
+pass on macOS. Build it on the system it is for; on Windows that also needs the MSVC C++ Build Tools and the Windows SDK.
+The `nib.exe` you get runs on its own and needs nothing installed.
 
 The [download](https://github.com/MAYO597/nib/releases/latest) is for x86-64 with glibc 2.36 or newer, such as
 Debian 12, Ubuntu 24.04, Fedora 37 and later ones:
