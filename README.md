@@ -44,9 +44,9 @@ The [download](https://github.com/MAYO597/nib/releases/latest) is for x86-64 wit
 Debian 12, Ubuntu 24.04, Fedora 37 and later ones:
 
 ```sh
-curl -LO https://github.com/MAYO597/nib/releases/download/v0.2.0/nib-0.2.0-linux-x86_64.tar.gz
-tar -xzf nib-0.2.0-linux-x86_64.tar.gz
-install -Dm755 nib-0.2.0-linux-x86_64/nib ~/.local/bin/nib
+curl -LO https://github.com/MAYO597/nib/releases/download/v0.3.0/nib-0.3.0-linux-x86_64.tar.gz
+tar -xzf nib-0.3.0-linux-x86_64.tar.gz
+install -Dm755 nib-0.3.0-linux-x86_64/nib ~/.local/bin/nib
 ```
 
 This puts it in `~/.local/bin`, which has to be in your `PATH`. nib also uses a few programs when they are there:
@@ -58,9 +58,9 @@ The [download](https://github.com/MAYO597/nib/releases/latest) is for Windows 10
 hand on Windows 11 in Windows Terminal; nobody has used it on Windows 10 yet. In PowerShell:
 
 ```powershell
-curl.exe -LO https://github.com/MAYO597/nib/releases/download/v0.2.0/nib-0.2.0-windows-x86_64.zip
-Expand-Archive nib-0.2.0-windows-x86_64.zip .
-Copy-Item nib-0.2.0-windows-x86_64\nib.exe $env:LOCALAPPDATA\Microsoft\WindowsApps
+curl.exe -LO https://github.com/MAYO597/nib/releases/download/v0.3.0/nib-0.3.0-windows-x86_64.zip
+Expand-Archive nib-0.3.0-windows-x86_64.zip .
+Copy-Item nib-0.3.0-windows-x86_64\nib.exe $env:LOCALAPPDATA\Microsoft\WindowsApps
 ```
 
 Windows normally has that last folder in your `PATH`. `nib.exe` needs nothing else installed. It is not signed, so

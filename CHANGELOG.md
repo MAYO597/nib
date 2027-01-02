@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2027-01-02)
 
 - Ten well-known themes: Gruvbox, Dracula, Catppuccin, Solarized, Tokyo Night, Nord, Kanagawa, Everforest, One Dark
   and Monokai
