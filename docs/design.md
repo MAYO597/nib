@@ -70,6 +70,8 @@ Small decisions that are easy to trip over when you change the code.
 - On the settings page only commands that leave the text alone work, since the text is out of sight.
 - A new shortcut may not take the keys of another command, or keys that nib needs itself: Delete,
   Alt with a number, and Alt+A, C, W and R in find.
+- The well-known themes have their own colors, except where text would be hard to read on its background: there
+  nib uses a lighter shade, mostly for comments and dimmed text. A test holds every theme to a contrast of 4.5.
 - The theme `system` follows the background color the terminal reports, and is ink without a report.
 - New files get normal permissions. An existing file is written in place when it has several hard
   links or its folder is read-only.

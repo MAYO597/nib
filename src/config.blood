@@ -88,10 +88,17 @@ priv fn number(setting: Setting, part: Part, key: str, label: str, least: u64, m
 
 priv fn button(name: str, value: bool) -> Spec { flag(.Button, .Buttons, "buttons.$name", name, value) }
 
+/// The names of the themes, and `system` for what fits the terminal.
+priv fn theme_choices() -> Vec<str> {
+    let names = [theme.name() for theme in THEMES]
+    names.push("system")
+    names
+}
+
 /// Every setting with its default, in the order of the page.
 priv fn standard_specs() -> Vec<Spec> {
     [
-        word(.Theme, .Look, "theme", "Theme", ["ink", "paper", "slate", "contrast", "system"]),
+        word(.Theme, .Look, "theme", "Theme", theme_choices()),
         flag(.CodeColors, .Look, "code_colors", "Colors in code", false),
         word(.Cursor, .Look, "cursor", "Cursor", ["block", "bar", "underline"]),
         flag(.CursorBlink, .Look, "cursor_blink", "Blinking cursor", false),
@@ -247,6 +254,7 @@ priv fn Spec.wants(s: Spec) -> str {
         .Flag => "${s.key} is true or false",
         .Language => "${s.key} is off or a language such as en_US",
         .Number { least, most } => "${s.key} is a number from $least to $most",
+        .Word if s.setting is .Theme => "theme is system or a theme such as ink",
         .Word => {
             let last = s.offers.len() - 1
             "${s.key} is ${std.text.join(s.offers.slice(0, last), ", ")} or ${s.offers[last]}"

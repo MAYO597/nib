@@ -213,7 +213,7 @@ starts. Everything in it is optional. These are the defaults:
 
 ```toml
 # Look
-theme = "ink"            # ink, paper, slate, contrast, or system for what fits the terminal
+theme = "ink"            # see "Themes" below
 code_colors = false      # false: bold keywords and dimmed comments only
 cursor = "block"         # block, bar or underline
 cursor_blink = false
@@ -246,6 +246,18 @@ panel_width = 21         # 17 to 60
 ```
 
 If a setting is wrong, nib names it in the bottom bar, and the settings page changes nothing until you fix it.
+
+### Themes
+
+- nib's own are `ink`, `slate` and `contrast`, which are dark, and `paper`, which is light.
+- Ten are well known, in their dark version: `gruvbox`, `dracula`, `catppuccin` (Mocha), `solarized`,
+  `tokyo-night` (Night), `nord`, `kanagawa` (Wave), `everforest`, `one-dark` and `monokai`.
+- `system` is `ink` or `paper`, whichever fits the background of the terminal.
+
+On the settings page the arrows beside the name go through them, and nib shows each one right away. In a wide
+window all names are there to click on.
+
+Code only has the colors of the theme with `code_colors = true`, or "Colors in code" on the settings page.
 
 ### Saving by itself
 

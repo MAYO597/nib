@@ -40,7 +40,8 @@ test "the defaults" {
 }
 
 test "a mistake is named and the rest still counts" {
-    assert Config.parse("theme = \"blue\"\ntab = 8").problem == "config.toml: theme is ink, paper, slate, contrast or system"
+    assert Config.parse("cursor = \"blue\"").problem == "config.toml: cursor is block, bar or underline"
+    assert Config.parse("theme = \"blue\"\ntab = 8").problem == "config.toml: theme is system or a theme such as ink"
     assert Config.parse("theme = \"blue\"\ntab = 8").number(.Tab) == 8
     assert Config.parse("tab = 0").number(.Tab) == 4
     assert Config.parse("[keys]\nsave = \"s\"").problem == "config.toml: save needs a key such as \"ctrl+s\""
@@ -110,6 +111,12 @@ test "settings for one kind of file" {
     assert Config.parse("[files.md]\ncolor = 1").problem == "config.toml: unknown setting files.md.color"
     assert Config.parse("[files]\nmd = 1").problem == "config.toml: files.md is a section"
     assert Config.parse("files = 1").problem == "config.toml: files is a [files] section"
+}
+
+test "a theme with two words in its name" {
+    let c = Config.parse("theme = \"tokyo-night\"\n[colors.tokyo-night]\nback = \"#102030\"\n")
+    assert c.problem == "" && c.value(.Theme) == "tokyo-night"
+    assert show_color(c.palette(.TokyoNight).back) == "#102030"
 }
 
 test "colors of a theme" {

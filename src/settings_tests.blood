@@ -51,7 +51,7 @@ test "the settings page" {
         // `a` has no ending, so it is a kind of its own.
         assert screen_row(g, 4).ends_with("Settings for                 all files   a")
         assert screen_row(g, 6).ends_with("Look")
-        assert screen_row(g, 7).ends_with("Theme                        ink   paper   slate   contrast   system")
+        assert screen_row(g, 7).ends_with("Theme                        ‹  ink          ›")
         assert screen_row(g, 14).ends_with("Ruler at column              off   72   80   100   120")
         assert screen_row(g, 17).ends_with("Tab width                    −  4  +")
         // Tab goes from part to part.
@@ -95,7 +95,7 @@ test "the settings page" {
 test "changing settings by click and by key" {
     provide { std.sys.MemFs, Clipboard.Absent } {
         let app = on_page("")?
-        click_on(mut app, "Theme", "paper")
+        click_on(mut app, "Theme", "›")
         assert app.theme is .Paper
         assert saved()? == "theme = \"paper\"\n"
         click_on(mut app, "Tab width", "+")
@@ -146,7 +146,7 @@ test "a settings file with a mistake stays as it is" {
     provide { std.sys.MemFs, Clipboard.Absent } {
         for text in ["tab = \n", "color = 1\n"] {
             let app = on_page(text)?
-            click_on(mut app, "Theme", "paper")
+            click_on(mut app, "Theme", "›")
             assert app.message.starts_with("Not saved. config.toml")
             assert app.theme is .Ink
             assert saved()? == text
@@ -203,10 +203,32 @@ test "the page scrolls with the keys and the wheel" {
     }
 }
 
+test "every theme can be chosen on the page" {
+    provide { std.sys.MemFs, Clipboard.Absent } {
+        let app = on_page("")?
+        for theme in THEMES {
+            assert app.theme == theme
+            click_on(mut app, "Theme", "›")
+        }
+        assert app.config.value(.Theme) == "system"
+        click_on(mut app, "Theme", "‹")
+        assert app.theme is .Monokai && saved()? == "theme = \"monokai\"\n"
+        // A color of its own goes to the theme with that name.
+        app.resize(200, 120)
+        click_on(mut app, "Theme", "one-dark")
+        click_on(mut app, "Background", "#282c34")
+        for c in "#101010".chars() { app.key(c, 0) }
+        app.key(terminal.KEY_ENTER, 0)
+        assert app.config.problem == "" && show_color(app.config.palette(.OneDark).back) == "#101010"
+    }
+}
+
 test "the theme follows the terminal when the settings say so" {
     provide { std.sys.MemFs, Clipboard.Absent } {
         let app = on_page("")?
         app.light = true
+        // In a wide window all names fit beside each other.
+        app.resize(200, 120)
         click_on(mut app, "Theme", "system")
         assert app.theme is .Paper
         click_on(mut app, "Theme", "ink")

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Ten well-known themes: Gruvbox, Dracula, Catppuccin, Solarized, Tokyo Night, Nord, Kanagawa, Everforest, One Dark
+  and Monokai
+
 ## 0.2.0 (2027-01-02)
 
 The first version for Windows, for Windows 10 and 11 on x86-64. It was tried by hand on Windows 11 in Windows

@@ -29,8 +29,8 @@ the shortcuts you already know: Ctrl+S saves, Ctrl+Z undoes, Ctrl+F finds.
 - Change colors, layout, editing and every shortcut on a settings page in nib itself
 - Get unsaved text back after a crash, and a question before nib overwrites what another program saved
 
-Code has no colors unless you turn them on: keywords are bold and comments are dimmed. There are four themes,
-and you can change every color in them.
+Code has no colors unless you turn them on: keywords are bold and comments are dimmed. nib has four themes of
+its own and ten well-known ones, such as Gruvbox, Dracula and Nord, and you can change every color in them.
 
 | Two files side by side | Find in a folder |
 |---|---|
@@ -108,7 +108,7 @@ The [guide](docs/guide.md) has all shortcuts, the settings and the known limits.
 nib reads `~/.config/nib/config.toml`. Everything in it is optional:
 
 ```toml
-theme = "ink"        # ink, paper, slate, contrast or system
+theme = "ink"        # or another theme, such as "gruvbox"
 code_colors = false
 auto_save = "off"    # off, pause or leave
 
