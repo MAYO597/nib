@@ -51,7 +51,7 @@ test "the settings page" {
         // `a` has no ending, so it is a kind of its own.
         assert screen_row(g, 4).ends_with("Settings for                 all files   a")
         assert screen_row(g, 6).ends_with("Look")
-        assert screen_row(g, 7).ends_with("Theme                        ‹  ink          ›")
+        assert screen_row(g, 7).ends_with("Theme                        ‹  ink         ›")
         assert screen_row(g, 14).ends_with("Ruler at column              off   72   80   100   120")
         assert screen_row(g, 17).ends_with("Tab width                    −  4  +")
         // Tab goes from part to part.
@@ -214,7 +214,7 @@ test "every theme can be chosen on the page" {
         click_on(mut app, "Theme", "‹")
         assert app.theme is .Monokai && saved()? == "theme = \"monokai\"\n"
         // A color of its own goes to the theme with that name.
-        app.resize(200, 120)
+        app.resize(220, 120)
         click_on(mut app, "Theme", "one-dark")
         click_on(mut app, "Background", "#282c34")
         for c in "#101010".chars() { app.key(c, 0) }
@@ -228,7 +228,7 @@ test "the theme follows the terminal when the settings say so" {
         let app = on_page("")?
         app.light = true
         // In a wide window all names fit beside each other.
-        app.resize(200, 120)
+        app.resize(220, 120)
         click_on(mut app, "Theme", "system")
         assert app.theme is .Paper
         click_on(mut app, "Theme", "ink")
