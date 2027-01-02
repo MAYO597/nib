@@ -62,7 +62,7 @@ test "the settings page" {
         // Without room for all values there is one, between two buttons.
         app.resize(60, 30)
         app.key(terminal.KEY_HOME, 0)
-        assert place_of(mut app, "Theme", "‹  ink      ›").1 == 7
+        assert place_of(mut app, "Theme", "‹  ink         ›").1 == 7
         app.resize(106, 120)
         // The text is out of sight, and typing does not reach it.
         type_keys(mut app, "x")
